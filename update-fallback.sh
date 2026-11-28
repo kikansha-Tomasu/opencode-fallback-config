@@ -1,0 +1,298 @@
+#!/usr/bin/env bash
+# Auto-update OpenCode fallback_models with the current inventory of
+# opencode/* free models. The global opencode.jsonc has an empty plugin
+# "options" object, so opencode-fallback.jsonc is the single source of truth
+# for models, timeout, cooldown and notifications in both TUI and Desktop.
+#
+# LMStudio models are intentionally NOT added by default. The local provider
+# stays available for manual model selection. To opt in, set INCLUDE_LMSTUDIO=1
+# and load a tool-use-capable model whose context is >= LM_MIN_CONTEXT
+# (default 32768, 65536 recommended for the ~37k-token assistant prompt).
+#
+# Verified 2026-11-28: qwen/qwen3.5-9b at 65536 context completes a real
+# mock/fail -> lmstudio/qwen/qwen3.5-9b fallback with the full assistant.md
+# prompt and returns FALLBACK_OK.
+# Excluded by default: gemma templates reject OpenCode's consecutive tool-call
+# roles ("Conversation roles must alternate user/assistant/user/assistant/...")
+# and gemma-3n-e4b caps at 32768 context. Override with LM_EXCLUDE_MODELS="".
+#
+# Highest reasoning variant: models that expose low/medium/high/xhigh/max are
+# pinned to the highest one available in the live model inventory. The plugin
+# accepts provider/model#variant and validates the variant against its
+# inventory, so a stale pin would silently drop that model from the chain.
+# VARIANT_PINS=0 disables pinning (uses bare model IDs).
+#
+# The plugin defaults to max_fallback_attempts=10, which would leave the last
+# entries of a longer chain unreachable in a single prompt. Keep the operator's
+# value if higher, otherwise raise it to the number of chain entries.
+# retry_on_errors is materialized here so plugin upgrades cannot silently
+# change which HTTP statuses trigger a fallback.
+
+set -euo pipefail
+
+CONFIG_DIR="${HOME}/.config/opencode"
+FALLBACK_FILE="${CONFIG_DIR}/opencode-fallback.jsonc"
+INCLUDE_LMSTUDIO="${INCLUDE_LMSTUDIO:-0}"
+LM_MIN_CONTEXT="${LM_MIN_CONTEXT:-32768}"
+LM_EXCLUDE_MODELS="${LM_EXCLUDE_MODELS:-google/gemma-3n-e4b google/gemma-4-e4b}"
+VARIANT_PINS="${VARIANT_PINS:-1}"
+
+# Preserve operator-tuned settings. opencode-fallback.jsonc stays the single
+# source of truth; this script only refreshes the model list.
+read_setting() {
+  local key="$1" default="$2" value=""
+  if [ -f "$FALLBACK_FILE" ] && command -v python >/dev/null 2>&1; then
+    value=$(python - "$FALLBACK_FILE" "$key" "$default" <<'PY' 2>/dev/null
+import json, sys
+try:
+    with open(sys.argv[1], encoding="utf-8") as f:
+        v = json.load(f).get(sys.argv[2], sys.argv[3])
+    print(str(v).lower() if isinstance(v, bool) else v)
+except Exception:
+    print(sys.argv[3])
+PY
+)
+  fi
+  if [ -z "$value" ]; then printf '%s' "$default"; else printf '%s' "$value"; fi
+}
+TIMEOUT_SECONDS=$(read_setting timeout_seconds 30)
+COOLDOWN_SECONDS=$(read_setting cooldown_seconds 60)
+NOTIFY_ON_FALLBACK=$(read_setting notify_on_fallback true)
+case "$TIMEOUT_SECONDS" in (*[!0-9]*|'') TIMEOUT_SECONDS=30;; esac
+case "$COOLDOWN_SECONDS" in (*[!0-9]*|'') COOLDOWN_SECONDS=60;; esac
+case "$NOTIFY_ON_FALLBACK" in (true|false) ;; (*) NOTIFY_ON_FALLBACK=true;; esac
+
+RETRY_CODES_DEFAULT="401, 402, 429, 500, 502, 503, 504"
+read_retry_codes() {
+  local value=""
+  if [ -f "$FALLBACK_FILE" ] && command -v python >/dev/null 2>&1; then
+    value=$(python - "$FALLBACK_FILE" "$RETRY_CODES_DEFAULT" <<'PY' 2>/dev/null
+import json, sys
+try:
+    v = json.load(open(sys.argv[1], encoding="utf-8")).get("retry_on_errors")
+    if isinstance(v, list) and v and all(isinstance(x, int) and 100 <= x <= 599 for x in v):
+        print(", ".join(str(x) for x in v))
+    else:
+        print(sys.argv[2])
+except Exception:
+    print(sys.argv[2])
+PY
+)
+  fi
+  if [ -n "$value" ]; then printf '%s' "$value"; else printf '%s' "$RETRY_CODES_DEFAULT"; fi
+}
+RETRY_CODES=$(read_retry_codes)
+MAX_FALLBACK_ATTEMPTS=$(read_setting max_fallback_attempts 12)
+case "$MAX_FALLBACK_ATTEMPTS" in (*[!0-9]*|'') MAX_FALLBACK_ATTEMPTS=12;; esac
+
+# Resolve the highest reasoning variant per model from the running service's
+# model inventory. Reasoning effort ordering used by OpenCode:
+#   none < minimal < low < medium < high < xhigh < max
+# The service is the same one the CLI/Desktop share. If it is unavailable,
+# keep the pins already present in opencode-fallback.jsonc.
+VARIANT_MAP=$(mktemp "${FALLBACK_FILE}.variants.XXXXXX")
+trap 'rm -f "$VARIANT_MAP"' EXIT
+
+read_variant_pins() {
+  local dest="$1"
+  python - "$FALLBACK_FILE" <<'PY' 2>/dev/null > "$dest" || printf '{}\n' > "$dest"
+import json, sys
+pins = {}
+try:
+    with open(sys.argv[1], encoding="utf-8") as f:
+        for ref in json.load(f).get("fallback_models", []):
+            if "#" in ref:
+                base, variant = ref.split("#", 1)
+                pins[base] = variant
+except Exception:
+    pass
+print(json.dumps(pins))
+PY
+}
+
+refresh_variant_pins() {
+  local dest="$1"
+  local service_json="${CONFIG_DIR}/service.json"
+  local port pw tmp
+  [ -f "$service_json" ] || return 0
+  pw=$(python - "$service_json" <<'PY' 2>/dev/null
+import json, sys
+try:
+    print(json.load(open(sys.argv[1], encoding="utf-8")).get("password", ""))
+except Exception:
+    pass
+PY
+)
+  [ -n "$pw" ] || return 0
+  port=$(powershell.exe -NoProfile -Command '
+$p = Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match "opencode.exe serve --service" } | Select-Object -First 1
+if ($p) { Get-NetTCPConnection -State Listen -OwningProcess $p.ProcessId | Select-Object -First 1 -ExpandProperty LocalPort }
+' 2>/dev/null | tr -d '\r\n')
+  [ -n "$port" ] || return 0
+  tmp=$(mktemp)
+  if curl -fsS -u "opencode:$pw" "http://127.0.0.1:${port}/api/model" -o "$tmp" 2>/dev/null; then
+    python - "$tmp" "$dest" <<'PY'
+import json, sys
+ORDER = {"none": 0, "minimal": 1, "low": 2, "medium": 3, "high": 4, "xhigh": 5, "max": 6}
+try:
+    models = json.load(open(sys.argv[1], encoding="utf-8")).get("data", [])
+except Exception:
+    models = []
+pins = {}
+for m in models:
+    ref = "{}/{}".format(m.get("providerID", ""), m.get("modelID", ""))
+    best, rank = None, -1
+    for v in m.get("variants") or []:
+        effort = v.get("settings", {}).get("reasoningEffort") or v.get("id")
+        r = ORDER.get(effort)
+        if r is not None and r > rank:
+            best, rank = v.get("id"), r
+    if best:
+        pins[ref] = best
+with open(sys.argv[2], "w", encoding="utf-8") as f:
+    json.dump(pins, f)
+PY
+  fi
+  rm -f "$tmp"
+}
+
+if [ "$VARIANT_PINS" = "1" ]; then
+  read_variant_pins "$VARIANT_MAP"
+  refresh_variant_pins "$VARIANT_MAP"
+else
+  printf '{}\n' > "$VARIANT_MAP"
+fi
+
+INVENTORY=$(opencode models 2>/dev/null || true)
+FREE_MODELS=$(printf '%s\n' "$INVENTORY" | grep '^opencode/' | sort -u || true)
+LM_MODELS=""
+
+if [ "$INCLUDE_LMSTUDIO" = "1" ]; then
+  LMS_BIN=""
+  if command -v lms >/dev/null 2>&1; then
+    LMS_BIN=$(command -v lms)
+  elif [ -x "${HOME}/.lmstudio/bin/lms.exe" ]; then
+    LMS_BIN="${HOME}/.lmstudio/bin/lms.exe"
+  fi
+
+  if [ -z "$LMS_BIN" ]; then
+    echo "Warning: lms not found; skipping LMStudio fallback models." >&2
+  else
+    # lms ps columns: IDENTIFIER MODEL STATUS SIZE CONTEXT PARALLEL ...
+    # SIZE is like "6.55 GB" (two columns), so CONTEXT is not a fixed index.
+    # Find the first integer after a size token.
+    LOADED=$( "$LMS_BIN" ps 2>/dev/null | awk '
+      {
+        id = $1
+        if (id == "" || id == "IDENTIFIER") next
+        ctx = ""
+        seen_size = 0
+        for (i = 1; i <= NF; i++) {
+          if ($i ~ /^[0-9]+([.][0-9]+)?$/ && i < NF && $(i + 1) ~ /^(GB|MB|GiB|MiB)$/) { seen_size = 1; continue }
+          if (seen_size && $i ~ /^[0-9]+$/) { ctx = $i; break }
+        }
+        if (ctx != "") print id, ctx
+      }' || true )
+    if [ -n "$LOADED" ]; then
+      while IFS= read -r m; do
+        [ -z "$m" ] && continue
+        id=${m#lmstudio/}
+        excluded=0
+        for bad in $LM_EXCLUDE_MODELS; do
+          if [ "$id" = "$bad" ]; then
+            excluded=1
+            break
+          fi
+        done
+        if [ "$excluded" -eq 1 ]; then
+          continue
+        fi
+        context=$(printf '%s\n' "$LOADED" | awk -v target="$id" '$1 == target { print $2; exit }')
+        if [ -n "$context" ] && [ "$context" -ge "$LM_MIN_CONTEXT" ]; then
+          if [ -n "$LM_MODELS" ]; then
+            LM_MODELS="${LM_MODELS}
+${m}"
+          else
+            LM_MODELS="$m"
+          fi
+        fi
+      done <<< "$(printf '%s\n' "$INVENTORY" | grep '^lmstudio/' | sort -u || true)"
+    fi
+    if [ -z "$LM_MODELS" ]; then
+      echo "Warning: no loaded LMStudio model with context >= ${LM_MIN_CONTEXT}; skipping LMStudio fallback." >&2
+    fi
+  fi
+fi
+
+if [ -z "$FREE_MODELS" ]; then
+  echo "No free opencode models found; aborting." >&2
+  exit 1
+fi
+
+ENTRIES=""
+append_model() {
+  local m="$1" variant=""
+  [ -z "$m" ] && return
+  if [ "$VARIANT_PINS" = "1" ]; then
+    variant=$(python - "$VARIANT_MAP" "$m" <<'PY' 2>/dev/null
+import json, sys
+try:
+    print(json.load(open(sys.argv[1], encoding="utf-8")).get(sys.argv[2], ""))
+except Exception:
+    pass
+PY
+)
+  fi
+  if [ -n "$variant" ] && [ "$variant" != "default" ]; then
+    m="${m}#${variant}"
+  fi
+  if [ -n "$ENTRIES" ]; then
+    ENTRIES="${ENTRIES},
+    \"${m}\""
+  else
+    ENTRIES="    \"${m}\""
+  fi
+}
+
+while IFS= read -r m; do append_model "$m"; done <<< "$FREE_MODELS"
+while IFS= read -r m; do append_model "$m"; done <<< "$LM_MODELS"
+
+ENTRY_COUNT=$(printf '%s\n' "$ENTRIES" | grep -c '^    "' || true)
+if [ "$ENTRY_COUNT" -gt "$MAX_FALLBACK_ATTEMPTS" ]; then
+  MAX_FALLBACK_ATTEMPTS=$ENTRY_COUNT
+fi
+
+TMP=$(mktemp "${FALLBACK_FILE}.tmp.XXXXXX")
+trap 'rm -f "$TMP" "$VARIANT_MAP"' EXIT
+
+cat > "$TMP" <<EOF
+{
+  "fallback_models": [
+${ENTRIES}
+  ],
+  "retry_on_errors": [${RETRY_CODES}],
+  "max_fallback_attempts": ${MAX_FALLBACK_ATTEMPTS},
+  "timeout_seconds": ${TIMEOUT_SECONDS},
+  "cooldown_seconds": ${COOLDOWN_SECONDS},
+  "notify_on_fallback": ${NOTIFY_ON_FALLBACK}
+}
+EOF
+
+if [ -f "$FALLBACK_FILE" ]; then
+  chmod --reference="$FALLBACK_FILE" "$TMP" 2>/dev/null || chmod 644 "$TMP"
+else
+  chmod 644 "$TMP"
+fi
+mv "$TMP" "$FALLBACK_FILE"
+rm -f "$VARIANT_MAP"
+trap - EXIT
+
+echo "Updated $FALLBACK_FILE with $(printf '%s\n' "$FREE_MODELS" | wc -l) free models and $(printf '%s\n' "$LM_MODELS" | grep -c . || true) LMStudio models (variant pins: $VARIANT_PINS)."
+
+if command -v opencode >/dev/null 2>&1; then
+  if opencode reload >/dev/null 2>&1; then
+    echo "Reloaded OpenCode configuration."
+  else
+    echo "Warning: opencode reload failed; new chain applies on next start." >&2
+  fi
+fi
