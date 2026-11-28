@@ -1,0 +1,13 @@
+{
+  "name": "Update OpenCode fallback models",
+  "trigger": {
+    "type": "cron",
+    "cron": "0 0 * * *",
+    "tz": "Asia/Tokyo"
+  },
+  "action": {
+    "type": "shell",
+    "command": "INCLUDE_LMSTUDIO=1 bash ~/.config/opencode/update-fallback.sh"
+  },
+  "status": "active"
+}

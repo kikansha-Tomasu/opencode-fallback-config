@@ -9,6 +9,7 @@ OpenCode でレート制限・一時エラーが起きたときに、内蔵無�
 | `opencode-fallback.jsonc` | 切り替え先モデルと各種パラメータ。**唯一の情報源**。 |
 | `update-fallback.sh` | モデルの在庫（live inventory）から最上位 variant を再計算して設定を更新する。 |
 | `verify.sh` | 設定の健全性と実フォールバックを確認する。 |
+| `automation.json` | 毎日 0:00（Asia/Tokyo）に更新スクリプトを実行する予約定義。 |
 
 ## 仕組み
 
@@ -94,7 +95,23 @@ opencode reload
 
 - `max_fallback_attempts` をチェーン長以上に引き上げ（既定 10 では長いチェーンの末尾に到達しない）
 - `retry_on_errors` / `timeout_seconds` / `cooldown_seconds` / `notify_on_fallback` の保持
-- OpenCode の automation から日次実行（例: cron `0 0 * * *`、`Asia/Tokyo`）することでモデル追加に追随
+- OpenCode の automation から日次実行することでモデル追加に追随
+
+### 自動更新の予約
+
+`automation.json` が実際の本番設定です。毎日 0:00（Asia/Tokyo）に次を実行します。
+
+```
+INCLUDE_LMSTUDIO=1 bash ~/.config/opencode/update-fallback.sh
+```
+
+OpenCode の automation は CLI コマンドではなくエージェントのツールで管理するため、次のように依頼して登録します。
+
+> `automation.json` の内容どおりに automation を作成してください。
+
+登録後は automation 一覧で `status=active`、`nextDueAt`、発火後の `runCount` / `lastOutcome=fired` を確認してください。発火機構は一時 automation で実証済みです（本番の初回発火は未観測の場合があります）。
+
+`INCLUDE_LMSTUDIO=1` を外すとローカルモデルを除外できます。LMStudio が起動していない場合、スクリプトはそのエントリを追加しません。
 
 ## 検証
 
