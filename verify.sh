@@ -100,36 +100,20 @@ if loaded:
     assert not missing, 'providers missing from chain: %s' % ', '.join(sorted(missing))
     print('PROVIDERS_OK chain=%s loaded=%s' % (','.join(sorted(providers)), ','.join(sorted(loaded))))
 
-# Each model may appear once per reasoning tier. Tiers inside one model must
-# descend (max -> xhigh -> thinking -> high -> ... -> minimal), and no
-# (model, tier) pair may be duplicated.
+# Except LMStudio, the whole chain is ordered from the highest reasoning
+# tier down to the lowest. Each (model, tier) pair may appear at most once.
 TIER_ORDER = {'none': 0, 'minimal': 1, 'low': 2, 'medium': 3, 'high': 4,
               'thinking': 5, 'xhigh': 6, 'max': 7}
-pairs = [(m.split('#', 1)[0], m.split('#', 1)[1]) for m in models if '#' in m]
+pairs = [(m.split('#', 1)[0], m.split('#', 1)[1]) for m in models if '#' in m and not m.startswith('lmstudio/')]
 assert len(pairs) == len(set(pairs)), 'a (model, tier) pair is duplicated'
-by_model = {}
-for base, tier in pairs:
-    by_model.setdefault(base, []).append(TIER_ORDER[tier])
-for base, ranks in by_model.items():
-    assert ranks == sorted(ranks, reverse=True), 'tiers do not descend for %s' % base
+ranks = [TIER_ORDER[t] for _, t in pairs]
+assert ranks == sorted(ranks, reverse=True), 'chain is not ordered from highest tier to lowest'
 tiers = [t for _, t in pairs]
 assert 'max' in tiers, 'no max tier entry found'
 unknown = [t for t in tiers if t not in TIER_ORDER]
 assert not unknown, 'unknown variant tiers: %s' % ','.join(sorted(set(unknown)))
-print('TIERS_OK models=%d tiered=%d bare=%d max=%d' % (
-    len(by_model), len(tiers), len(models) - len(tiers), tiers.count('max')))
-
-# Free models must come before paid ones. Variants keep the base model's cost.
-def base_ref(m):
-    return m.split('#', 1)[0]
-
-def cost_rank(m):
-    b = base_ref(m)
-    return 0 if (b.endswith(':free') or b.startswith('opencode/')) else 1
-costs = [cost_rank(m) for m in models if not m.startswith('lmstudio/')]
-assert costs == sorted(costs), 'free models must precede paid models'
-print('COST_ORDER_OK free=%d paid=%d' % (
-    costs.count(0), costs.count(1)))
+print('TIERS_OK tiered=%d bare=%d max=%d' % (
+    len(tiers), len(models) - len(tiers), tiers.count('max')))
 
 # LMStudio must be last, if present.
 lm_idx = [i for i, m in enumerate(models) if m.startswith('lmstudio/')]

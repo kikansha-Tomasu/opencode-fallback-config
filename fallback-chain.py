@@ -282,13 +282,14 @@ def model_sort_key(ref):
 
 
 def build_chain(inventory):
-    """Every loaded model, with all of its reasoning tiers in order.
+    """Every loaded model, ordered from the highest reasoning tier down.
 
     Ordering guarantees:
-      * free models first (:free, then opencode/*), then paid ones;
-      * each model contributes every variant it exposes, highest tier first
-        (max -> xhigh -> thinking -> high -> medium -> low -> minimal);
-      * models without variants contribute their bare ID once;
+      * all `max` variants first, then `xhigh`, `thinking`, `high`, ...,
+        `minimal`, then models without variants;
+      * within one tier, free models precede paid ones and providers are
+        interleaved only as a tie-breaker;
+      * each (model, tier) pair appears at most once;
       * any provider added to OpenCode (anthropic, mistral, ...) appears on
         the next run with no code change;
       * LMStudio is appended last.
@@ -297,16 +298,16 @@ def build_chain(inventory):
     models_sorted = sorted(main, key=model_sort_key)
 
     chain = []
-    for ref in models_sorted:
-        variants = main[ref]
-        emitted = False
-        for tier in TIERS_DESC:
-            if tier == "none":
-                continue
-            if tier in variants:
+    for tier in TIERS_DESC:
+        if tier == "none":
+            continue
+        for ref in models_sorted:
+            if tier in main[ref]:
                 chain.append("%s#%s" % (ref, tier))
-                emitted = True
-        if not emitted:
+
+    # Models without variants come after all tiered entries.
+    for ref in models_sorted:
+        if not main[ref]:
             chain.append(ref)
 
     # LMStudio last.
