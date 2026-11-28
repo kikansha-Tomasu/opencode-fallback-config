@@ -123,7 +123,7 @@ OpenCode の automation は CLI コマンドではなくエージェントのツ
 
 登録後は automation 一覧で `status=active`、`nextDueAt`、発火後の `runCount` / `lastOutcome=fired` を確認してください。発火機構は一時 automation で実証済みです（本番の初回発火は未観測の場合があります）。
 
-`INCLUDE_LMSTUDIO=1` を外すとローカルモデルを除外できます。LMStudio が起動していない場合、スクリプトはそのエントリを追加しません。
+`INCLUDE_LMSTUDIO=1` を外すとローカルモデルを除外できます。LMStudio が起動していない場合、スクリプトはそのエントリを追加しません。アプリは起動しているのに API だけ止まっているときは `~/.lmstudio/bin/lms.exe server start`（PowerShell なら `& "$env:USERPROFILE\.lmstudio\bin\lms.exe" server start`）で再開できます。
 
 ## 検証
 
