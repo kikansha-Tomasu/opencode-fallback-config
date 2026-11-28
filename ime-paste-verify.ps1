@@ -64,7 +64,8 @@ function Combo([byte]$m,[byte]$v,[int]$holdMs=120) {
 
 Set-Content -Path $LogPath -Value '' -Encoding ascii
 $token = 'CtrlV' + [char]0x691C + [char]0x8A3C + $Suffix
-Log ('EXPECTED_CP=' + (CodePoints $token))
+$expectedCp = CodePoints $token
+Log ('EXPECTED_CP=' + $expectedCp)
 if (-not (Test-Path -LiteralPath $GitBash -PathType Leaf)) { Log 'GITBASH_NOT_FOUND'; exit 4 }
 New-Item -ItemType Directory -Force -Path $WorkDir | Out-Null
 $oldClip = $null
@@ -78,6 +79,13 @@ try {
   if ($mine.Count -eq 0) { Log 'MINTTY_NOT_FOUND'; exit 1 }
   $p = $mine[0]
   Log ('MINTTY_PID=' + $p.Id)
+  $deadline = (Get-Date).AddSeconds(15)
+  do {
+    $fresh = Get-Process -Id $p.Id -ErrorAction SilentlyContinue
+    if ($fresh -and $fresh.MainWindowHandle -ne [IntPtr]::Zero) { $p = $fresh; break }
+    Start-Sleep -Milliseconds 500
+  } while ((Get-Date) -lt $deadline)
+  if ($p.MainWindowHandle -eq [IntPtr]::Zero) { Log 'WINDOW_HANDLE_TIMEOUT'; exit 6 }
   $script:hwnd = $p.MainWindowHandle
   EnsureTarget
   Log 'FOCUS_LOCKED'
@@ -90,7 +98,9 @@ try {
 
   EnsureTarget
   Set-Clipboard -Value $token
-  Log ('CLIPBOARD_CP=' + (CodePoints (Get-Clipboard -Raw)))
+  $clipCp = CodePoints (Get-Clipboard -Raw)
+  Log ('CLIPBOARD_CP=' + $clipCp)
+  if ($clipCp -ne $expectedCp) { Log 'CLIPBOARD_MISMATCH'; exit 5 }
   Combo 0x11 0x56
   Start-Sleep -Milliseconds 900
   Tap 0x0D
