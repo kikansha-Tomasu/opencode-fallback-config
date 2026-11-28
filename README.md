@@ -149,7 +149,7 @@ opencode run --agent general --model opencode/big-pickle "SMOKE_OK"  # 通常経
 
 CLI / Desktop の `Session failed` は OpenCode 本体の `session.execution.failed` トーストです。ログ上の `Compaction fallback failed:  (cause: Session.NotFoundError)` と `GET /api/session/<id> http.status=404` から、削除済みセッションへの compaction fallback 競合が親セッション失敗として伝播していた例を確認しました。このリポジトリの修正は、その競合をプラグイン側で soft cancel にして本体トーストを出さないようにするものです。型名 `Session.NotFoundError` とそのラッパーだけを対象にし、単に「session not found」という文字列を含むプロバイダエラーは通常どおり失敗させます。
 
-2026-11-28 の追加確認では、`AI.Error: Upstream request failed: Model is unavailable.` や `Free usage limit reached...` の一部は error type が `QuotaExceeded` / `InvalidRequest` でした。本体の `session.execution.failed` ハンドラは type が `provider.free-limit` / `provider.go-limit` のときだけトーストを抑止するため、これらが `Session failed` として表示されていました。`apply-cli-toast-patch.sh` は実行ファイルのコピーでその条件をメッセージの `limit` / `unavailable` / `quota` に置き換え、npm の `opencode` shim をコピーへ向けます。元の `opencode.exe` は稼働中プロセスにロックされていても変更しません。
+2026-11-28 の追加確認では、`AI.Error: Upstream request failed: Model is unavailable.` や `Free usage limit reached...` の一部は error type が `QuotaExceeded` / `InvalidRequest` でした。本体の `session.execution.failed` ハンドラは type が `provider.free-limit` / `provider.go-limit` のときだけトーストを抑止するため、これらが `Session failed` として表示されていました。`apply-cli-toast-patch.sh` は実行ファイルのコピーでその条件をメッセージの `limit` / `unavailable` / `quota` に置き換え、npm の `opencode` shim をコピーへ向けます。元の `opencode.exe` は稼働中プロセスにロックされていても変更しません。Desktop app 同梱の `resources/opencode-cli.exe` と platform 別 exe は、ロックされていないときは同じ 82 バイト同長ガードをインプレース適用します。
 
 別原因（作業ディレクトリ削除による繰り返しツールエラー、レート制限そのもの）は対象外です。また、native compaction が同じ 404 を再現した場合は本体側の失敗が残る可能性があるため、live 再現は回帰テストとログ monitoring で代替しています。
 

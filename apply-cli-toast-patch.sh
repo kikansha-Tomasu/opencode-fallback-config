@@ -11,6 +11,11 @@ BIN_DIR="${NPM_DIR}/node_modules/@opencode/cli/bin"
 ORIGINAL="${BIN_DIR}/opencode.exe"
 PATCHED="${BIN_DIR}/opencode-noquota.exe"
 SHIMS=(opencode opencode.cmd opencode.ps1 opencode2 opencode2.cmd opencode2.ps1)
+EXTRA_TARGETS=(
+  "${HOME}/AppData/Roaming/npm/node_modules/@opencode/cli/node_modules/@opencode/cli-windows-x64/bin/opencode.exe"
+  "${HOME}/AppData/Roaming/npm/node_modules/@opencode/cli/node_modules/@opencode/cli-windows-x64-baseline/bin/opencode.exe"
+  "${HOME}/AppData/Local/Programs/ai.opencode.desktop/resources/opencode-cli.exe"
+)
 
 python - "$ORIGINAL" "$PATCHED" "$MODE" <<'PY'
 from pathlib import Path
@@ -45,6 +50,53 @@ else:
     else:
         patched.write_bytes(out)
         print("CLI_TOAST_PATCHED %s -> %s" % (original.name, patched.name))
+PY
+
+python - "$MODE" "$PATCHED" "${EXTRA_TARGETS[@]}" <<'PY'
+from pathlib import Path
+import os, sys
+
+mode, patched = sys.argv[1], Path(sys.argv[2])
+targets = [Path(x) for x in sys.argv[3:]]
+old = b'd.data.error.type!=="provider.free-limit"&&d.data.error.type!=="provider.go-limit"'
+new = b'!/limit|unavailable|quota/i.test(d.data.error.message)'
+pd = patched.read_bytes()
+i = pd.find(new)
+if i < 0:
+    raise SystemExit("PATCHED_GUARD_MISSING")
+replacement = pd[i:i+len(old)]
+
+for p in targets:
+    if not p.exists():
+        print("CLI_EXTRA_MISSING " + str(p))
+        continue
+    b = p.read_bytes()
+    if b.count(replacement) == 1:
+        print("CLI_EXTRA_OK " + p.name)
+        continue
+    if b.count(old) != 1:
+        raise SystemExit("CLI_EXTRA_UNKNOWN " + str(p))
+    if mode == "check":
+        try:
+            with p.open("r+b"):
+                pass
+        except PermissionError:
+            print("CLI_EXTRA_LOCKED " + str(p))
+            continue
+        raise SystemExit("CLI_EXTRA_UNPATCHED " + str(p))
+    off = b.find(old)
+    try:
+        with p.open("r+b") as f:
+            f.seek(off)
+            f.write(replacement)
+            f.flush()
+            os.fsync(f.fileno())
+    except PermissionError:
+        print("CLI_EXTRA_LOCKED " + str(p))
+        continue
+    if p.read_bytes().count(replacement) != 1:
+        raise SystemExit("CLI_EXTRA_VERIFY_FAILED " + str(p))
+    print("CLI_EXTRA_PATCHED " + p.name)
 PY
 
 if [ "$MODE" != "check" ]; then
