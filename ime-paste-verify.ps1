@@ -108,12 +108,14 @@ try {
   Start-Sleep -Seconds 4
   $dbVerifier = Join-Path $PSScriptRoot 'ime-db-verify.py'
   if (Test-Path -LiteralPath $dbVerifier -PathType Leaf) {
-    & python $dbVerifier $Suffix
+    $dbOut = & python $dbVerifier $Suffix 2>&1
     $dbRc = $LASTEXITCODE
+    foreach ($line in $dbOut) { Log ('DB ' + $line) }
     Log ('DB_VERIFY_RC=' + $dbRc)
     if ($dbRc -ne 0) { Log 'DB_MISMATCH'; exit 7 }
   } else {
     Log 'DB_VERIFIER_NOT_FOUND'
+    exit 8
   }
 } finally {
   if ($script:hwnd -ne [IntPtr]::Zero) {

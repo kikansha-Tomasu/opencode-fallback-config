@@ -162,7 +162,7 @@ Windows の Git Bash（mintty）では、3.8.1 に日本語変換確定後にキ
 
 `verify.sh` は `KEYBINDS_OK` で `ctrl+v` / `f4` / `alt+o` を確認し、`alt+p` がどのアクションにも割り当てられていないことも検証します（文字列・配列・オブジェクト形式と大文字小文字を正規化して検査。`cli.json` を配置した環境のみ）。
 
-`ime-paste-verify.ps1` は右クリックと同じ `git-bash.exe --cd=<dir>` から OpenCode を起動し、Unicode コードポイントから構築した日本語を `Ctrl+V` で貼って送信する再発防止用ハーネスです。日本語リテラルをスクリプトに置かないため、BOM なし UTF-8 を PowerShell 5.1 が CP932 として読む問題を回避します。クリップボードが期待値と一致しない場合は `CLIPBOARD_MISMATCH` をログして終了コード 5 で失敗します。mintty 起動直後にウィンドウハンドルがまだ取得できない場合は最大 15 秒待ち、取れない場合は `WINDOW_HANDLE_TIMEOUT` で失敗します。送信後は `ime-db-verify.py` が DB の最新 `CtrlV` user メッセージを照合し、不一致なら `DB_MISMATCH` + 終了コード 7 で失敗します（末尾に余分な文字が付いた場合も検出できます）。実行後はログの `EXPECTED_CP` / `CLIPBOARD_CP` / `DB_EXPECTED_CP` / `DB_ACTUAL_CP` と `DB_EXACT=True` を確認してください。別のマーカーで再実行する場合は `-Suffix` を指定してください。
+`ime-paste-verify.ps1` は右クリックと同じ `git-bash.exe --cd=<dir>` から OpenCode を起動し、Unicode コードポイントから構築した日本語を `Ctrl+V` で貼って送信する再発防止用ハーネスです。日本語リテラルをスクリプトに置かないため、BOM なし UTF-8 を PowerShell 5.1 が CP932 として読む問題を回避します。クリップボードが期待値と一致しない場合は `CLIPBOARD_MISMATCH` をログして終了コード 5 で失敗します。mintty 起動直後にウィンドウハンドルがまだ取得できない場合は最大 15 秒待ち、取れない場合は `WINDOW_HANDLE_TIMEOUT` で失敗します。送信後は `ime-db-verify.py` が DB の最新 `CtrlV` user メッセージを照合し、不一致なら `DB_MISMATCH` + 終了コード 7 で失敗します（末尾に余分な文字が付いた場合も検出できます）。実行後はログの `EXPECTED_CP` / `CLIPBOARD_CP` / `DB DB_EXPECTED_CP` / `DB DB_ACTUAL_CP` と `DB_EXACT=True` を確認してください（verifier の stdout は `DB ` 付きでログへ記録されます）。verifier が見つからない場合は `DB_VERIFIER_NOT_FOUND` + 終了コード 8 で失敗します。別のマーカーで再実行する場合は `-Suffix` を指定してください。
 
 ## 注意
 

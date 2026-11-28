@@ -152,6 +152,8 @@ if [ ! -f "$IME_PS1" ] || [ ! -f "$IME_DB_VERIFIER" ]; then
 fi
 grep -q 'ime-db-verify.py' "$IME_PS1" || { echo 'IME_DB_CALL_MISSING' >&2; exit 1; }
 grep -q 'DB_MISMATCH' "$IME_PS1" || { echo 'IME_DB_FAIL_CLOSED_MISSING' >&2; exit 1; }
+grep -q 'DB_VERIFIER_NOT_FOUND' "$IME_PS1" || { echo 'IME_VERIFIER_MISSING_GUARD' >&2; exit 1; }
+grep -q 'exit 8' "$IME_PS1" || { echo 'IME_VERIFIER_MISSING_EXIT' >&2; exit 1; }
 grep -q "type = 'user'" "$IME_DB_VERIFIER" || { echo 'IME_DB_USER_FILTER_MISSING' >&2; exit 1; }
 python - "$IME_DB_VERIFIER" >/dev/null 2>&1 <<'PY' || { echo 'IME_DB_PY_COMPILE_FAILED' >&2; exit 1; }
 import sys
