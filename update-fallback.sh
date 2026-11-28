@@ -186,19 +186,22 @@ if ($p) { Get-NetTCPConnection -State Listen -OwningProcess $p.ProcessId | Selec
 ' 2>/dev/null | tr -d '\r\n')
   [ -n "$port" ] || return 0
   tmp=$(mktemp)
-  if curl -fsS -u "opencode:$pw" "http://127.0.0.1:${port}/api/model" -o "$tmp" 2>/dev/null; then
-    python - "$tmp" "$dest" <<'PY'
+  refreshed=0
+  for attempt in 1 2 3; do
+    if curl -fsS --max-time 10 -u "opencode:$pw" "http://127.0.0.1:${port}/api/model" -o "$tmp" 2>/dev/null; then
+      if python - "$tmp" "$dest" "$attempt" <<'PY'
 import json, sys
 ORDER = {"none": 0, "minimal": 1, "low": 2, "medium": 3, "high": 4, "xhigh": 5, "max": 6}
+attempt = sys.argv[3]
 try:
     payload = json.load(open(sys.argv[1], encoding="utf-8"))
     models = payload.get("data", [])
-    if not isinstance(models, list):
-        raise ValueError("data is not a list")
+    if not isinstance(models, list) or len(models) < 10:
+        raise ValueError("incomplete model inventory")
 except Exception as exc:
     # Never overwrite good pins with an empty map on a malformed response.
-    print("Warning: malformed model inventory ({}); keeping existing variant pins.".format(type(exc).__name__), file=sys.stderr)
-    sys.exit(0)
+    print("Variant inventory attempt {}: malformed ({})".format(attempt, type(exc).__name__), file=sys.stderr)
+    sys.exit(3)
 pins = {}
 for m in models:
     if not isinstance(m, dict):
@@ -219,11 +222,21 @@ for m in models:
     if best:
         pins[ref] = best
 if not pins:
-    print("Warning: no reasoning variants in inventory; keeping existing pins.", file=sys.stderr)
-    sys.exit(0)
+    print("Variant inventory attempt {}: no reasoning variants (models={})".format(attempt, len(models)), file=sys.stderr)
+    sys.exit(3)
 with open(sys.argv[2], "w", encoding="utf-8") as f:
     json.dump(pins, f)
+print("Variant inventory attempt {}: refreshed {} pin(s) from {} model(s)".format(attempt, len(pins), len(models)), file=sys.stderr)
 PY
+      then
+        refreshed=1
+        break
+      fi
+    fi
+    sleep 1
+  done
+  if [ "$refreshed" -ne 1 ]; then
+    echo "Warning: variant pin refresh unavailable; keeping existing pins." >&2
   fi
   rm -f "$tmp"
 }

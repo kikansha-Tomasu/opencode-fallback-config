@@ -32,7 +32,7 @@ OpenCode でレート制限・一時エラーが起きたときに、内蔵無�
 
 プラグイン（`opencode-runtime-fallback`）は `~/.config/opencode/opencode-fallback.jsonc` を読み込みます。
 
-設定ファイルは JSONC です。コメントと末尾カンマを書けます。`update-fallback.sh` と `verify.sh` も同じ構文を解釈し、`timeout_seconds` / `cooldown_seconds` / `notify_on_fallback` / `retry_on_errors` / variant pin を保持します。モデル在庫 API の応答が壊れていても既存の pin は消さず、警告を出してスキップします。
+設定ファイルは JSONC です。コメントと末尾カンマを書けます。`update-fallback.sh` と `verify.sh` も同じ構文を解釈し、`timeout_seconds` / `cooldown_seconds` / `notify_on_fallback` / `retry_on_errors` / variant pin を保持します。モデル在庫 API の応答が壊れていても既存の pin は消さず、警告を出してスキップします。取得は最大 3 回リトライし、成功時は `Variant inventory attempt N: refreshed ... pin(s) from ... model(s)` をログします。
 
 ### 切り替わる条件
 
