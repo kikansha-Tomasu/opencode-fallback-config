@@ -122,7 +122,14 @@ opencode debug config                                # options: {} と default_a
 opencode run --model mock/fail "FALLBACK_OK"         # 実際に別モデルへ切り替わるか
 ```
 
-モック検証では `FALLBACK_OK` が出る一方で `Error: rate limit reached (simulated)` 行が残ることがありますが、插件の既知の挙動です。
+モック検証では `FALLBACK_OK` が出る一方で `Error: rate limit reached (simulated)` 行が残ることがありますが、プラグインの既知の挙動です。
+
+### 実施済みの検証（2026-11-28）
+
+- クリーンクローン: 別ディレクトリへ `git clone` し、`bash -n update-fallback.sh` / `bash -n verify.sh` / `bash verify.sh` が `CONFIG_OK models=12 max_attempts=12` / `OPTIONS_OK` / `AGENT_OK` / `VERIFY_OK` を返した。
+- 更新スクリプトの手動実行: `INCLUDE_LMSTUDIO=1 bash ~/.config/opencode/update-fallback.sh` → `Updated ... with 11 free models and 1 LMStudio models (variant pins: 1).` / `Reloaded OpenCode configuration.`（本番 automation の初回発火前に経路を確認）。
+- プラグイン v0.3.1 の回帰: `tsc --noEmit` 成功、`bun test v2-compaction.test.ts v2-notifications.test.ts` が **50 pass / 0 fail / 161 expect() calls**。
+- `verify.sh` は JSONC の重複・チェーン長・`retry_on_errors`・`plugin.options: {}` を検証する。モデル在庫の変化は `update-fallback.sh` が日次で追随する。
 
 ## 注意
 
