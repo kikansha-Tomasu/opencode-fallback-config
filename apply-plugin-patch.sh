@@ -1,0 +1,152 @@
+#!/usr/bin/env bash
+# Reapply the opencode-runtime-fallback 0.3.1 fix that prevents a stale
+# deleted-session race from producing the built-in "Session failed" toast.
+#
+# The plugin package is third-party and lives in node_modules, so an npm
+# reinstall/upgrade can overwrite the fix. This script is idempotent: it only
+# patches files that still contain the original (or v1 patched) code, keeps a
+# one-time backup, and never fails the fallback update when upstream changes.
+set -euo pipefail
+
+PLUGIN_ROOTS=(
+  "${PLUGIN_DIR:-${HOME}/AppData/Roaming/npm/node_modules/opencode-runtime-fallback}"
+  "${HOME}/.config/opencode/node_modules/opencode-runtime-fallback"
+)
+
+# OpenCode resolves configured plugins from its own npm cache, not from the
+# global node_modules directory. Include every cached install so the running
+# app/CLI actually loads the patched code.
+if [ -d "${HOME}/.cache/opencode/npm" ]; then
+  for cached in "${HOME}"/.cache/opencode/npm/opencode-runtime-fallback@*/*/node_modules/opencode-runtime-fallback; do
+    if [ -d "$cached" ]; then
+      PLUGIN_ROOTS+=("$cached")
+    fi
+  done
+fi
+
+python - "${PLUGIN_ROOTS[@]}" <<'PY'
+import sys
+from pathlib import Path
+
+OLD_EXHAUSTED = """function exhausted(cause) {
+  return new Error(`Compaction fallback failed: ${getErrorMessage(cause)}`, { cause });
+}
+"""
+V1_HELPER = r"""function isSessionNotFound(error, depth = 0) {
+  if (!error || typeof error !== "object" || depth > 4)
+    return false;
+  const name = error.name;
+  if (name === "Session.NotFoundError" || name === "SessionNotFoundError")
+    return true;
+  const message = error.message;
+  if (typeof message === "string" && /Session\.NotFoundError|Session not found|session not found/i.test(message))
+    return true;
+  const cause = error.cause;
+  return cause !== void 0 && cause !== error && isSessionNotFound(cause, depth + 1);
+}
+"""
+V2_HELPER = r"""function isSessionNotFound(error, depth = 0) {
+  if (!error || typeof error !== "object" || depth > 4)
+    return false;
+  const record = error;
+  const name = record.name;
+  if (name === "Session.NotFoundError" || name === "SessionNotFoundError")
+    return true;
+  const message = record.message;
+  if (typeof message === "string" && /Session\.NotFoundError/.test(message))
+    return true;
+  for (const nested of [record.cause, record.error, record.data?.error]) {
+    if (nested !== void 0 && nested !== error && isSessionNotFound(nested, depth + 1))
+      return true;
+  }
+  return false;
+}
+"""
+OLD_GUARD = """        first ??= outcome.error;
+        if (!outcome.forceFallback && !isRetryableError(outcome.error, config.retry_on_errors, config.retryable_error_patterns))
+          throw exhausted(first);
+"""
+V1_GUARD = """        first ??= outcome.error;
+        if (isSessionNotFound(first))
+          return;
+        if (!outcome.forceFallback && !isRetryableError(outcome.error, config.retry_on_errors, config.retryable_error_patterns))
+          throw exhausted(first);
+"""
+V2_GUARD = """        if (isSessionNotFound(outcome.error))
+          return;
+        first ??= outcome.error;
+        if (!outcome.forceFallback && !isRetryableError(outcome.error, config.retry_on_errors, config.retryable_error_patterns))
+          throw exhausted(first);
+"""
+OLD_DELETE = """    if (event.type === "session.deleted") {
+      failures.delete(sessionID);
+      cancel(sessionID);
+      return;
+    }
+"""
+V2_DELETE = """    if (event.type === "session.deleted") {
+      failures.delete(sessionID);
+      const deletedRun = runs.get(sessionID);
+      if (deletedRun)
+        cancelRun(deletedRun, "soft");
+      return;
+    }
+"""
+
+files = []
+for raw in sys.argv[1:]:
+    dist = Path(raw).expanduser() / "dist"
+    if dist.is_dir():
+        files.extend(sorted(dist.glob("*.js")))
+
+patched = already = skipped = 0
+for file in files:
+    try:
+        source = file.read_text(encoding="utf-8")
+    except OSError:
+        skipped += 1
+        continue
+
+    if V2_HELPER in source and V2_GUARD in source and V2_DELETE in source:
+        already += 1
+        continue
+
+    updated = source
+    if V2_HELPER not in updated:
+        if V1_HELPER in updated:
+            updated = updated.replace(V1_HELPER, V2_HELPER, 1)
+        elif OLD_EXHAUSTED in updated:
+            updated = updated.replace(OLD_EXHAUSTED, OLD_EXHAUSTED + V2_HELPER, 1)
+        else:
+            skipped += 1
+            continue
+
+    if V2_GUARD not in updated:
+        if V1_GUARD in updated:
+            updated = updated.replace(V1_GUARD, V2_GUARD, 1)
+        elif OLD_GUARD in updated:
+            updated = updated.replace(OLD_GUARD, V2_GUARD, 1)
+        else:
+            skipped += 1
+            continue
+
+    if V2_DELETE not in updated:
+        if OLD_DELETE in updated:
+            updated = updated.replace(OLD_DELETE, V2_DELETE, 1)
+        else:
+            skipped += 1
+            continue
+
+    if updated == source:
+        already += 1
+        continue
+
+    backup = file.with_name(file.name + ".bak-session-not-found")
+    if not backup.exists():
+        backup.write_text(source, encoding="utf-8")
+    file.write_text(updated, encoding="utf-8")
+    patched += 1
+    print("PATCHED " + str(file))
+
+print("PLUGIN_PATCH patched=%d already=%d skipped=%d" % (patched, already, skipped))
+PY

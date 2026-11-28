@@ -1,0 +1,158 @@
+diff --git a/v2-compaction.test.ts b/v2-compaction.test.ts
+index db5c2c5..1d81063 100644
+--- a/v2-compaction.test.ts
++++ b/v2-compaction.test.ts
+@@ -43,6 +43,8 @@ function fixture(options: {
+ 	promptGate?: Promise<void>
+ 	chainGate?: Promise<void>
+ 	removeFails?: boolean
++	/** Simulates a session removed while its compaction was queued. */
++	waitError?: unknown | ((input: { sessionID: string; index: number }) => unknown | undefined)
+ 	removeGate?: Promise<void>
+ 	timeout?: number
+ 	cooldown?: number
+@@ -137,6 +139,11 @@ function fixture(options: {
+ 				else finish()
+ 			},
+ 			async wait(input: { sessionID: string }) {
++				const configured = options.waitError
++				const error = typeof configured === "function"
++					? configured({ sessionID: input.sessionID, index: Number(input.sessionID.slice("child-".length)) })
++					: configured
++				if (error !== undefined) throw error
+ 				await done.get(input.sessionID)!.promise
+ 			},
+ 			async interrupt(input: { sessionID: string }) {
+@@ -400,6 +407,71 @@ describe("v2 compaction fallback", () => {
+ 		expect(event.result).toBeUndefined()
+ 	})
+ 
++	test("Session.NotFoundError from a deleted parent is not surfaced as a compaction failure", async () => {
++		const notFound = Object.assign(new Error(""), { name: "Session.NotFoundError" })
++		const f = fixture({ waitError: notFound })
++		await f.setHandle()
++		const event = f.parentEvent()
++		await expect(f.compaction(event)).resolves.toBeUndefined()
++		expect(event.result).toBeUndefined()
++		expect(f.created).toHaveLength(1)
++	})
++
++	test("a wrapped Session.NotFoundError is also treated as a stale session race", async () => {
++		const notFound = Object.assign(new Error("gone"), { name: "Session.NotFoundError" })
++		const wrapped = new Error("outer", { cause: notFound })
++		const f = fixture({ waitError: wrapped })
++		await f.setHandle()
++		const event = f.parentEvent()
++		await expect(f.compaction(event)).resolves.toBeUndefined()
++		expect(event.result).toBeUndefined()
++	})
++
++	test("a Session.NotFoundError inside data.error is recognized", async () => {
++		const notFound = Object.assign(new Error(""), { name: "Session.NotFoundError" })
++		const f = fixture({ waitError: { data: { error: notFound } } })
++		await f.setHandle()
++		const event = f.parentEvent()
++		await expect(f.compaction(event)).resolves.toBeUndefined()
++		expect(event.result).toBeUndefined()
++	})
++
++	test("a stale child after a retryable first error does not throw", async () => {
++		const notFound = Object.assign(new Error(""), { name: "Session.NotFoundError" })
++		const f = fixture({
++			reply: (model, index) => index === 1 ? { error: RETRYABLE } : { text: "unused" },
++			waitError: ({ index }) => index === 2 ? notFound : undefined,
++		})
++		await f.setHandle()
++		const event = f.parentEvent()
++		await expect(f.compaction(event)).resolves.toBeUndefined()
++		expect(f.created.map((c) => c.model?.id)).toEqual(["primary", "backup"])
++		expect(event.result).toBeUndefined()
++	})
++
++	test("a provider error that only says session not found still fails normally", async () => {
++		const providerNotFound = { type: "provider", message: "session not found", status: 404 }
++		const f = fixture({ reply: () => ({ error: providerNotFound }) })
++		await f.setHandle()
++		const event = f.parentEvent()
++		const error = await f.compaction(event).catch((e) => e)
++		expect(error).toBeInstanceOf(Error)
++		expect(error.message).toContain("session not found")
++		expect(event.result).toBeUndefined()
++	})
++
++	test("deleting the parent soft-cancels compaction so native compaction can continue", async () => {
++		const f = fixture({ reply: () => ({ hang: true }) })
++		const installed = await f.setHandle()
++		const event = f.parentEvent()
++		const run = f.compaction(event)
++		await tick()
++		installed.handleEvent({ type: "session.deleted", data: { sessionID: "parent" } } as never)
++		await expect(run).resolves.toBeUndefined()
++		expect(f.trace).toContain("interrupt:child-1")
++		expect(event.result).toBeUndefined()
++	})
++
+ 	test("exhausting the chain throws an Error that preserves the original message and cause", async () => {
+ 		const f = fixture({ reply: () => ({ error: RETRYABLE }) })
+ 		await f.setHandle()
+diff --git a/v2-compaction.ts b/v2-compaction.ts
+index 54f00b7..8aa918c 100644
+--- a/v2-compaction.ts
++++ b/v2-compaction.ts
+@@ -177,6 +177,33 @@ function exhausted(cause: unknown): Error {
+ 	return new Error(`Compaction fallback failed: ${getErrorMessage(cause)}`, { cause })
+ }
+ 
++/**
++ * A session deleted while background compaction was queued makes every host
++ * session call reject with Session.NotFoundError. That is a stale lifecycle
++ * race, not a fallback failure: let native compaction handle it instead of
++ * surfacing a "Session failed" event for a session the user already closed.
++ * Only the typed sentinel (or its wrapped forms) counts; a provider error that
++ * happens to say "session not found" must still fail normally.
++ */
++function isSessionNotFound(error: unknown, depth = 0): boolean {
++	if (!error || typeof error !== "object" || depth > 4) return false
++	const record = error as {
++		name?: unknown
++		message?: unknown
++		cause?: unknown
++		error?: unknown
++		data?: { error?: unknown }
++	}
++	const name = record.name
++	if (name === "Session.NotFoundError" || name === "SessionNotFoundError") return true
++	const message = record.message
++	if (typeof message === "string" && /Session\.NotFoundError/.test(message)) return true
++	for (const nested of [record.cause, record.error, record.data?.error]) {
++		if (nested !== undefined && nested !== error && isSessionNotFound(nested, depth + 1)) return true
++	}
++	return false
++}
++
+ /**
+  * Compaction-time fallback. Each attempt runs the saved history (system, messages,
+  * options) plus SUMMARY_INSTRUCTION in a host-native temporary child session, so the
+@@ -407,6 +434,10 @@ export async function installV2CompactionFallback(
+ 					event.result = outcome.result
+ 					return
+ 				}
++				// Any attempt can hit a removed child, not only the first one.
++				// Soft-cancel the whole run so native compaction resumes without
++				// a parent failure event.
++				if (isSessionNotFound(outcome.error)) return
+ 				first ??= outcome.error
+ 				if (!outcome.forceFallback && !isRetryableError(outcome.error, config.retry_on_errors, config.retryable_error_patterns)) throw exhausted(first)
+ 				const blocked = isProviderWideRateLimitError(outcome.error) ? state.currentModel.split("/")[0] : undefined
+@@ -526,7 +557,10 @@ export async function installV2CompactionFallback(
+ 		if (isInternal(sessionID)) return
+ 		if (event.type === "session.deleted") {
+ 			failures.delete(sessionID)
+-			cancel(sessionID)
++			// A deleted parent is a stale lifecycle race too. Resume native
++			// compaction instead of rejecting this run as a parent cancellation.
++			const deletedRun = runs.get(sessionID)
++			if (deletedRun) cancelRun(deletedRun, "soft")
+ 			return
+ 		}
+ 		if (event.type === "session.execution.interrupted") {

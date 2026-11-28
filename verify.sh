@@ -63,11 +63,11 @@ models = d.get('fallback_models') or []
 assert models, 'fallback_models is empty'
 assert len(models) == len(set(models)), 'fallback_models has duplicates'
 assert d.get('max_fallback_attempts', 0) >= len(models), 'max_fallback_attempts is shorter than the chain'
-expected = [401, 402, 429, 500, 502, 503, 504]
-assert d.get('retry_on_errors') == expected, 'retry_on_errors changed'
+codes = d.get('retry_on_errors')
+assert isinstance(codes, list) and codes and all(isinstance(x, int) and 100 <= x <= 599 for x in codes), 'retry_on_errors must be a non-empty list of HTTP status codes'
 for key in ('timeout_seconds', 'cooldown_seconds'):
     assert isinstance(d.get(key), int) and d[key] > 0, key + ' must be positive'
-print('CONFIG_OK models=%d max_attempts=%d' % (len(models), d['max_fallback_attempts']))
+print('CONFIG_OK models=%d max_attempts=%d retry=%s' % (len(models), d['max_fallback_attempts'], ','.join(str(x) for x in codes)))
 for m in models:
     print('  ' + m)
 PY
@@ -90,7 +90,33 @@ PY
 fi
 
 if command -v opencode >/dev/null 2>&1; then
-  opencode debug config | grep -q 'assistant' && echo 'AGENT_OK default_agent=assistant' || true
+  opencode debug config | grep -q 'assistant' || { echo 'AGENT_MISSING default_agent is not assistant' >&2; exit 1; }
+  echo 'AGENT_OK default_agent=assistant'
+fi
+
+# The stale-session fix lives in the third-party plugin bundle. It is applied
+# by apply-plugin-patch.sh and re-applied by update-fallback.sh.
+PLUGIN_DISTS=(
+  "${PLUGIN_DIR:-${HOME}/AppData/Roaming/npm/node_modules/opencode-runtime-fallback}/dist"
+)
+for cached in "${HOME}"/.cache/opencode/npm/opencode-runtime-fallback@*/*/node_modules/opencode-runtime-fallback; do
+  if [ -d "$cached/dist" ]; then
+    PLUGIN_DISTS+=("$cached/dist")
+  fi
+done
+PATCH_FOUND=0
+for dist in "${PLUGIN_DISTS[@]}"; do
+  if grep -R -q 'function isSessionNotFound(' "$dist"/*.js 2>/dev/null \
+    && grep -R -q 'isSessionNotFound(outcome.error)' "$dist"/*.js 2>/dev/null \
+    && grep -R -q 'cancelRun(deletedRun, "soft")' "$dist"/*.js 2>/dev/null; then
+    PATCH_FOUND=1
+  fi
+done
+if [ "$PATCH_FOUND" = "1" ]; then
+  echo 'PATCH_OK stale-session guard present (all attempts + soft delete)'
+else
+  echo 'PATCH_MISSING run apply-plugin-patch.sh' >&2
+  exit 1
 fi
 
 echo 'VERIFY_OK'

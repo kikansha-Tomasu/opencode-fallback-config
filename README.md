@@ -1,6 +1,6 @@
 # OpenCode fallback_models 設定
 
-OpenCode でレート制限・一時エラーが起きたときに、内蔵無料モデルへ自動で切り替えるための設定と更新スクリプトです。アプリ版・CLI 版のどちらでも同じチェーンを使います。
+OpenCode でレート制限・一時エラーが起きたときに、内蔵無料モデルへ自動で切り替えるための設定・更新スクリプト・プラグ修正です。アプリ版・CLI 版のどちらでも同じチェーンを使います。
 これはあくまで一例なので，応用すれば別のソフトにも使えると思います．
 
 ## ファイル
@@ -9,7 +9,9 @@ OpenCode でレート制限・一時エラーが起きたときに、内蔵無�
 |---|---|
 | `opencode-fallback.jsonc` | 切り替え先モデルと各種パラメータ。**唯一の情報源**。 |
 | `update-fallback.sh` | モデルの在庫（live inventory）から最上位 variant を再計算して設定を更新する。 |
-| `verify.sh` | 設定の健全性と実フォールバックを確認する。 |
+| `verify.sh` | 設定の健全性とプラグイン修正の適用状況を確認する。 |
+| `apply-plugin-patch.sh` | サードパーティ製プラグ bundle の stale-session 競合修正を再適用する（冪等）。 |
+| `v2-compaction-session-not-found.patch` | 上記修正のソース／回帰テストの参照差分（上流 `youngbinkim0/opencode-fallback` 0.3.1 用）。適用には `apply-plugin-patch.sh` を使う。 |
 | `automation.json` | 毎日 0:00（Asia/Tokyo）に更新スクリプトを実行する予約定義。 |
 
 ## 仕組み
@@ -82,22 +84,27 @@ mkdir -p ~/.config/opencode
 # plugin options を空にする（既存の opencode.jsonc を編集）
 #   "options": {}
 
-# ファイルを配置
-cp opencode-fallback.jsonc ~/.config/opencode/
-cp update-fallback.sh ~/.config/opencode/
-chmod +x ~/.config/opencode/update-fallback.sh
+# ファイルを配置（opencode-runtime-fallback の導入済みが前提）
+cp opencode-fallback.jsonc update-fallback.sh verify.sh apply-plugin-patch.sh ~/.config/opencode/
+chmod +x ~/.config/opencode/update-fallback.sh ~/.config/opencode/verify.sh ~/.config/opencode/apply-plugin-patch.sh
 
-# 在庫から最上位 variant を再計算
+# 在庫から最上位 variant を再計算し、プラグ修正も再適用
 bash ~/.config/opencode/update-fallback.sh
+
+# 設定と修正の適用を確認
+bash ~/.config/opencode/verify.sh
 
 # 設定を再読み込み
 opencode reload
 ```
 
+`apply-plugin-patch.sh` は Windows の既定場所に加えて `~/.cache/opencode/npm/...` も走査します。別の場所に導入している場合は `PLUGIN_DIR=/path/to/opencode-runtime-fallback bash ~/.config/opencode/apply-plugin-patch.sh` を指定してください。`verify.sh` も同じ `PLUGIN_DIR` を見ます。
+
 `update-fallback.sh` は次も自動で維持します。
 
 - `max_fallback_attempts` をチェーン長以上に引き上げ（既定 10 では長いチェーンの末尾に到達しない）
 - `retry_on_errors` / `timeout_seconds` / `cooldown_seconds` / `notify_on_fallback` の保持
+- `apply-plugin-patch.sh` の非致命的な再適用（プラグイン再インストール後に修正を復元）
 - OpenCode の automation から日次実行することでモデル追加に追随
 
 ### 自動更新の予約
@@ -119,24 +126,32 @@ OpenCode の automation は CLI コマンドではなくエージェントのツ
 ## 検証
 
 ```bash
-bash -n ~/.config/opencode/update-fallback.sh        # 構文
+bash -n ~/.config/opencode/update-fallback.sh ~/.config/opencode/verify.sh ~/.config/opencode/apply-plugin-patch.sh
+bash ~/.config/opencode/verify.sh                    # CONFIG_OK / OPTIONS_OK / AGENT_OK / PATCH_OK / VERIFY_OK
 opencode debug config                                # options: {} と default_agent を確認
-opencode run --model mock/fail "FALLBACK_OK"         # 実際に別モデルへ切り替わるか
+opencode run --agent general --model opencode/big-pickle "SMOKE_OK"  # 通常経路の煙テスト
 ```
 
-モック検証では `FALLBACK_OK` が出る一方で `Error: rate limit reached (simulated)` 行が残ることがありますが、プラグインの既知の挙動です。
+`mock/fail` はこのリポジトリに同梱していないモックプロバイダです。モックを用意した環境では `opencode run --model mock/fail "FALLBACK_OK"` で `FALLBACK_OK` を確認できますが、出力に `Error: rate limit reached (simulated)` が残ることがあります（プラグインの既知の挙動）。`verify.sh` は `PATCH_MISSING` / `AGENT_MISSING` のとき非ゼロで終了します。
 
 ### 実施済みの検証（2026-11-28）
 
-- クリーンクローン: 別ディレクトリへ `git clone` し、`bash -n update-fallback.sh` / `bash -n verify.sh` / `bash verify.sh` が `CONFIG_OK models=12 max_attempts=12` / `OPTIONS_OK` / `AGENT_OK` / `VERIFY_OK` を返した。
+- クリーンクローン（以前の HEAD `db7bd12`）: 別ディレクトリへ `git clone` し、`bash -n update-fallback.sh` / `bash -n verify.sh` / `bash verify.sh` が `CONFIG_OK models=12 max_attempts=12` / `OPTIONS_OK` / `AGENT_OK` / `VERIFY_OK` を返した。現行版では `CONFIG_OK ... retry=401,402,429,500,502,503,504` と表示され、`PATCH_OK` も必須。
 - 更新スクリプトの手動実行: `INCLUDE_LMSTUDIO=1 bash ~/.config/opencode/update-fallback.sh` → `Updated ... with 11 free models and 1 LMStudio models (variant pins: 1).` / `Reloaded OpenCode configuration.`（本番 automation の初回発火前に経路を確認）。
-- プラグイン v0.3.1 の回帰: `tsc --noEmit` 成功、`bun test v2-compaction.test.ts v2-notifications.test.ts` が **50 pass / 0 fail / 161 expect() calls**。
+- プラグイン v0.3.1 の旧ベースライン: `tsc --noEmit` 成功、`bun test v2-compaction.test.ts v2-notifications.test.ts` が **50 pass / 0 fail / 161 expect() calls**（v2 追加前の記録）。
 - `verify.sh` は JSONC の重複・チェーン長・`retry_on_errors`・`plugin.options: {}` を検証する。コメント／末尾カンマを含む JSONC でも同じ結果になることを確認した。モデル在庫の変化は `update-fallback.sh` が日次で追随する。
 - 独立レビュー対応（2026-11-28）: 一時 HOME にコメント・末尾カンマ・カスタム値・variant pin を含む JSONC を置き、壊れた `/api/model` 応答をモックして更新スクリプトを実行。`retry=400,401,503` / `timeout=77` / `cooldown=88` / `notify=false` / `opencode/a#max` がすべて保持され、`RETRY` などの既定値で上書きされないことを確認した。一時ヘルパーの残存なし。
+- プラグイン修正（2026-11-28）: `tsc --noEmit` → RC=0、全 Bun テスト → **676 pass / 0 fail / 1551 expect() calls**。`apply-plugin-patch.sh` はグローバル `node_modules` と `~/.cache/opencode/npm/...` の両方を走査し、全試行の `Session.NotFoundError` を soft cancel に変え、親セッション削除も soft cancel にする v2 修正を適用する。`verify.sh` は両方の配置で `isSessionNotFound(outcome.error)` と `cancelRun(deletedRun, "soft")` を確認する。修正済み bundle は `node --check` 成功、再実行で `patched=0 already=2`。
+
+### `Session failed` トーストについて
+
+CLI / Desktop の `Session failed` は OpenCode 本体の `session.execution.failed` トーストです。ログ上の `Compaction fallback failed:  (cause: Session.NotFoundError)` と `GET /api/session/<id> http.status=404` から、削除済みセッションへの compaction fallback 競合が親セッション失敗として伝播していた例を確認しました。このリポジトリの修正は、その競合をプラグイン側で soft cancel にして本体トーストを出さないようにするものです。型名 `Session.NotFoundError` とそのラッパーだけを対象にし、単に「session not found」という文字列を含むプロバイダエラーは通常どおり失敗させます。
+
+別原因（作業ディレクトリ削除による繰り返しツールエラー、レート制限そのもの）は対象外です。また、native compaction が同じ 404 を再現した場合は本体側の失敗が残る可能性があるため、live 再現は回帰テストとログ monitoring で代替しています。
 
 ## 注意
 
 - `opencode-fallback.jsonc` に認証情報は含まれません。ローカルの service トークンは更新スクリプトが実行時に読み取るだけです。
 - Desktop 版のトースト通知は `notify_on_fallback` で制御します。運用環境によっては `false` にしてください。
-- プラグイン自体は第三者制作の `opencode-runtime-fallback` です。このリポジトリは設定と更新スクリプトのみを収録しています。
+- プラグイン自体は第三者制作の `opencode-runtime-fallback` です。このリポジトリは設定・更新スクリプト・検証スクリプト・修正ヘルパーと参照差分を収録しています。plugins の再インストール後は `apply-plugin-patch.sh` を再実行してください。
 - 2026-11-28 時点で GitHub API の `visibility` は `public`（作成時は private）でした。公開リポジトリなので認証情報・トークン・個人情報は一切含めていません（スキャン結果 `NO_SECRETS`）。非公開に戻す場合はリポジトリ設定の変更が必要です。

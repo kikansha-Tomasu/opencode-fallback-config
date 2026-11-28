@@ -361,6 +361,16 @@ trap - EXIT
 
 echo "Updated $FALLBACK_FILE with $(printf '%s\n' "$FREE_MODELS" | wc -l) free models and $(printf '%s\n' "$LM_MODELS" | grep -c . || true) LMStudio models (variant pins: $VARIANT_PINS)."
 
+# Keep the small stale-session fix in place if the third-party plugin was
+# reinstalled or upgraded. The helper is idempotent and never aborts the
+# fallback update just because upstream code changed.
+PATCH_SCRIPT="${HOME}/.config/opencode/apply-plugin-patch.sh"
+if [ -f "$PATCH_SCRIPT" ]; then
+  if ! bash "$PATCH_SCRIPT"; then
+    echo "Warning: plugin patch helper failed; fallback config is still updated." >&2
+  fi
+fi
+
 if command -v opencode >/dev/null 2>&1; then
   if opencode reload >/dev/null 2>&1; then
     echo "Reloaded OpenCode configuration."
