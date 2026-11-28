@@ -13,6 +13,7 @@ OpenCode でレート制限・一時エラーが起きたときに、内蔵無�
 | `apply-plugin-patch.sh` | サードパーティ製プラグ bundle の stale-session 競合修正を再適用する（冪等）。 |
 | `v2-compaction-session-not-found.patch` | 上記修正のソース／回帰テストの参照差分（上流 `youngbinkim0/opencode-fallback` 0.3.1 用）。適用には `apply-plugin-patch.sh` を使う。 |
 | `automation.json` | 毎日 0:00（Asia/Tokyo）に更新スクリプトを実行する予約定義。 |
+| `cli.json` | CLI のライトテーマと、日本語入力に強い Alt/F4 キーバインド。 |
 
 ## 仕組み
 
@@ -85,7 +86,7 @@ mkdir -p ~/.config/opencode
 #   "options": {}
 
 # ファイルを配置（opencode-runtime-fallback の導入済みが前提）
-cp opencode-fallback.jsonc update-fallback.sh verify.sh apply-plugin-patch.sh ~/.config/opencode/
+cp opencode-fallback.jsonc update-fallback.sh verify.sh apply-plugin-patch.sh cli.json ~/.config/opencode/
 chmod +x ~/.config/opencode/update-fallback.sh ~/.config/opencode/verify.sh ~/.config/opencode/apply-plugin-patch.sh
 
 # 在庫から最上位 variant を再計算し、プラグ修正も再適用
@@ -148,6 +149,18 @@ opencode run --agent general --model opencode/big-pickle "SMOKE_OK"  # 通常経
 CLI / Desktop の `Session failed` は OpenCode 本体の `session.execution.failed` トーストです。ログ上の `Compaction fallback failed:  (cause: Session.NotFoundError)` と `GET /api/session/<id> http.status=404` から、削除済みセッションへの compaction fallback 競合が親セッション失敗として伝播していた例を確認しました。このリポジトリの修正は、その競合をプラグイン側で soft cancel にして本体トーストを出さないようにするものです。型名 `Session.NotFoundError` とそのラッパーだけを対象にし、単に「session not found」という文字列を含むプロバイダエラーは通常どおり失敗させます。
 
 別原因（作業ディレクトリ削除による繰り返しツールエラー、レート制限そのもの）は対象外です。また、native compaction が同じ 404 を再現した場合は本体側の失敗が残る可能性があるため、live 再現は回帰テストとログ monitoring で代替しています。
+
+### 日本語入力（IME）について
+
+Windows の Git Bash（mintty）では、3.8.1 に日本語変換確定後にキー入力が壊れる既知の不具合（mintty issue #1345）があります。3.8.2 以降で修正されています。Explorer の右クリックから Git Bash を開く場合は、ユーザー-local の Git for Windows（3.8.3）を指すように `HKCU\Software\Classes\Directory\shell\git_shell` と `Directory\Background\shell\git_shell` を設定してください。登録済みなら実効 `HKCR` も同じになります。
+
+古いウィンドウは起動時の exe イメージを保持するため、3.8.3 に差し替えた後も既存ウィンドウは再起動が必要です。OpenCode の TUI 内では、端末／ConPTY と IME コンポジションの確定が競合することがあるため、確実な入力手段として次のキーバインドを推奨します（`cli.json` を同梱）。
+
+- `F4`: 外部エディタで日本語を入力・変換し、保存して閉じるとプロンプトへ反映されます。
+- `Alt+P`: クリップボードのテキストを貼り付けます（`Ctrl+V` も維持）。日本語 IME と衝突しにくい Alt 系の割り当てです。
+- `Ctrl+L` / `Ctrl+Y` は IME と衝突するため割り当てません。
+
+`verify.sh` は `KEYBINDS_OK` で `f4` / `alt+p` / `alt+o` の存在を確認します。
 
 ## 注意
 

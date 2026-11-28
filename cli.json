@@ -1,0 +1,22 @@
+{
+  "$schema": "https://opencode.ai/v2/cli.json",
+  "theme": {
+    "name": "opencode",
+    "mode": "light"
+  },
+  "keybinds": {
+    "model.list": "<leader>m,alt+m",
+    "session.list": "<leader>l,alt+l",
+    "session.new": "<leader>n,alt+n",
+    "agent.list": "<leader>a,alt+o",
+    "opencode.status": "<leader>s,alt+s",
+    "theme.switch": "<leader>t,alt+t",
+    "messages.copy": "<leader>y,alt+y",
+    "session.undo": "<leader>u,alt+u",
+    "session.redo": "<leader>r,alt+r",
+    "session.compact": "<leader>c,alt+c",
+    "session.sidebar.toggle": "<leader>b,alt+v",
+    "prompt.editor": "<leader>e,f4",
+    "prompt.paste": "ctrl+v,alt+p"
+  }
+}

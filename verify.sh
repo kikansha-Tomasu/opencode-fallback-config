@@ -94,6 +94,21 @@ if command -v opencode >/dev/null 2>&1; then
   echo 'AGENT_OK default_agent=assistant'
 fi
 
+CLI_JSON="${CONFIG_DIR}/cli.json"
+if [ -f "$CLI_JSON" ]; then
+  python - "$CLI_JSON" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1], encoding='utf-8-sig'))
+kb = d.get('keybinds') or {}
+def has(action, key):
+    return key in [x.strip() for x in str(kb.get(action, '')).split(',')]
+assert has('prompt.editor', 'f4'), 'prompt.editor must include f4 for reliable Japanese input'
+assert has('prompt.paste', 'alt+p'), 'prompt.paste must include alt+p for reliable Japanese input'
+assert has('agent.list', 'alt+o'), 'agent.list must include alt+o'
+print('KEYBINDS_OK f4 editor + alt+p paste + alt+o agent list')
+PY
+fi
+
 # The stale-session fix lives in the third-party plugin bundle. It is applied
 # by apply-plugin-patch.sh and re-applied by update-fallback.sh.
 PLUGIN_DISTS=(
