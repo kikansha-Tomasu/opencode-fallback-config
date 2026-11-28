@@ -37,19 +37,68 @@ LM_MIN_CONTEXT="${LM_MIN_CONTEXT:-32768}"
 LM_EXCLUDE_MODELS="${LM_EXCLUDE_MODELS:-google/gemma-3n-e4b google/gemma-4-e4b}"
 VARIANT_PINS="${VARIANT_PINS:-1}"
 
+# opencode-fallback.jsonc is JSONC: the plugin accepts comments and trailing
+# commas. Parse the same dialect here so an operator edit cannot silently
+# reset preserved settings (timeout/cooldown/notify/retry/pins).
+JSONC_HELPER=$(mktemp "${FALLBACK_FILE}.jsonchelper.XXXXXX")
+trap 'rm -f "$JSONC_HELPER"' EXIT
+cat > "$JSONC_HELPER" <<'PY'
+import json, re, sys
+
+def load_jsonc(path):
+    text = open(path, encoding='utf-8-sig').read()
+    out = []
+    i = 0
+    in_string = False
+    escaped = False
+    while i < len(text):
+        ch = text[i]
+        if in_string:
+            out.append(ch)
+            if escaped:
+                escaped = False
+            elif ch == '\\':
+                escaped = True
+            elif ch == '"':
+                in_string = False
+            i += 1
+            continue
+        if ch == '"':
+            in_string = True
+            out.append(ch)
+            i += 1
+            continue
+        if ch == '/' and i + 1 < len(text) and text[i + 1] == '/':
+            while i < len(text) and text[i] not in '\r\n':
+                i += 1
+            continue
+        if ch == '/' and i + 1 < len(text) and text[i + 1] == '*':
+            i += 2
+            while i + 1 < len(text) and not (text[i] == '*' and text[i + 1] == '/'):
+                i += 1
+            i += 2
+            continue
+        out.append(ch)
+        i += 1
+    return json.loads(re.sub(r',(\s*[}\]])', r'\1', ''.join(out)))
+PY
+
 # Preserve operator-tuned settings. opencode-fallback.jsonc stays the single
 # source of truth; this script only refreshes the model list.
 read_setting() {
   local key="$1" default="$2" value=""
   if [ -f "$FALLBACK_FILE" ] && command -v python >/dev/null 2>&1; then
-    value=$(python - "$FALLBACK_FILE" "$key" "$default" <<'PY' 2>/dev/null
-import json, sys
+    value=$(python - "$JSONC_HELPER" "$FALLBACK_FILE" "$key" "$default" <<'PY' 2>/dev/null
+import sys, importlib.util
+from importlib.machinery import SourceFileLoader
+spec = importlib.util.spec_from_loader('jsonc_helper', SourceFileLoader('jsonc_helper', sys.argv[1]))
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
 try:
-    with open(sys.argv[1], encoding="utf-8") as f:
-        v = json.load(f).get(sys.argv[2], sys.argv[3])
+    v = mod.load_jsonc(sys.argv[2]).get(sys.argv[3], sys.argv[4])
     print(str(v).lower() if isinstance(v, bool) else v)
 except Exception:
-    print(sys.argv[3])
+    print(sys.argv[4])
 PY
 )
   fi
@@ -66,16 +115,20 @@ RETRY_CODES_DEFAULT="401, 402, 429, 500, 502, 503, 504"
 read_retry_codes() {
   local value=""
   if [ -f "$FALLBACK_FILE" ] && command -v python >/dev/null 2>&1; then
-    value=$(python - "$FALLBACK_FILE" "$RETRY_CODES_DEFAULT" <<'PY' 2>/dev/null
-import json, sys
+    value=$(python - "$JSONC_HELPER" "$FALLBACK_FILE" "$RETRY_CODES_DEFAULT" <<'PY' 2>/dev/null
+import sys, importlib.util
+from importlib.machinery import SourceFileLoader
+spec = importlib.util.spec_from_loader('jsonc_helper', SourceFileLoader('jsonc_helper', sys.argv[1]))
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
 try:
-    v = json.load(open(sys.argv[1], encoding="utf-8")).get("retry_on_errors")
+    v = mod.load_jsonc(sys.argv[2]).get("retry_on_errors")
     if isinstance(v, list) and v and all(isinstance(x, int) and 100 <= x <= 599 for x in v):
         print(", ".join(str(x) for x in v))
     else:
-        print(sys.argv[2])
+        print(sys.argv[3])
 except Exception:
-    print(sys.argv[2])
+    print(sys.argv[3])
 PY
 )
   fi
@@ -91,19 +144,22 @@ case "$MAX_FALLBACK_ATTEMPTS" in (*[!0-9]*|'') MAX_FALLBACK_ATTEMPTS=12;; esac
 # The service is the same one the CLI/Desktop share. If it is unavailable,
 # keep the pins already present in opencode-fallback.jsonc.
 VARIANT_MAP=$(mktemp "${FALLBACK_FILE}.variants.XXXXXX")
-trap 'rm -f "$VARIANT_MAP"' EXIT
+trap 'rm -f "$VARIANT_MAP" "$JSONC_HELPER"' EXIT
 
 read_variant_pins() {
   local dest="$1"
-  python - "$FALLBACK_FILE" <<'PY' 2>/dev/null > "$dest" || printf '{}\n' > "$dest"
-import json, sys
+  python - "$JSONC_HELPER" "$FALLBACK_FILE" <<'PY' 2>/dev/null > "$dest" || printf '{}\n' > "$dest"
+import json, sys, importlib.util
+from importlib.machinery import SourceFileLoader
+spec = importlib.util.spec_from_loader('jsonc_helper', SourceFileLoader('jsonc_helper', sys.argv[1]))
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
 pins = {}
 try:
-    with open(sys.argv[1], encoding="utf-8") as f:
-        for ref in json.load(f).get("fallback_models", []):
-            if "#" in ref:
-                base, variant = ref.split("#", 1)
-                pins[base] = variant
+    for ref in mod.load_jsonc(sys.argv[2]).get("fallback_models", []):
+        if isinstance(ref, str) and "#" in ref:
+            base, variant = ref.split("#", 1)
+            pins[base] = variant
 except Exception:
     pass
 print(json.dumps(pins))
@@ -135,20 +191,36 @@ if ($p) { Get-NetTCPConnection -State Listen -OwningProcess $p.ProcessId | Selec
 import json, sys
 ORDER = {"none": 0, "minimal": 1, "low": 2, "medium": 3, "high": 4, "xhigh": 5, "max": 6}
 try:
-    models = json.load(open(sys.argv[1], encoding="utf-8")).get("data", [])
-except Exception:
-    models = []
+    payload = json.load(open(sys.argv[1], encoding="utf-8"))
+    models = payload.get("data", [])
+    if not isinstance(models, list):
+        raise ValueError("data is not a list")
+except Exception as exc:
+    # Never overwrite good pins with an empty map on a malformed response.
+    print("Warning: malformed model inventory ({}); keeping existing variant pins.".format(type(exc).__name__), file=sys.stderr)
+    sys.exit(0)
 pins = {}
 for m in models:
+    if not isinstance(m, dict):
+        continue
     ref = "{}/{}".format(m.get("providerID", ""), m.get("modelID", ""))
     best, rank = None, -1
-    for v in m.get("variants") or []:
-        effort = v.get("settings", {}).get("reasoningEffort") or v.get("id")
+    variants = m.get("variants")
+    if not isinstance(variants, list):
+        continue
+    for v in variants:
+        if not isinstance(v, dict):
+            continue
+        settings = v.get("settings") if isinstance(v.get("settings"), dict) else {}
+        effort = settings.get("reasoningEffort") or v.get("id")
         r = ORDER.get(effort)
         if r is not None and r > rank:
             best, rank = v.get("id"), r
     if best:
         pins[ref] = best
+if not pins:
+    print("Warning: no reasoning variants in inventory; keeping existing pins.", file=sys.stderr)
+    sys.exit(0)
 with open(sys.argv[2], "w", encoding="utf-8") as f:
     json.dump(pins, f)
 PY
@@ -263,7 +335,7 @@ if [ "$ENTRY_COUNT" -gt "$MAX_FALLBACK_ATTEMPTS" ]; then
 fi
 
 TMP=$(mktemp "${FALLBACK_FILE}.tmp.XXXXXX")
-trap 'rm -f "$TMP" "$VARIANT_MAP"' EXIT
+trap 'rm -f "$TMP" "$VARIANT_MAP" "$JSONC_HELPER"' EXIT
 
 cat > "$TMP" <<EOF
 {
@@ -284,7 +356,7 @@ else
   chmod 644 "$TMP"
 fi
 mv "$TMP" "$FALLBACK_FILE"
-rm -f "$VARIANT_MAP"
+rm -f "$VARIANT_MAP" "$JSONC_HELPER"
 trap - EXIT
 
 echo "Updated $FALLBACK_FILE with $(printf '%s\n' "$FREE_MODELS" | wc -l) free models and $(printf '%s\n' "$LM_MODELS" | grep -c . || true) LMStudio models (variant pins: $VARIANT_PINS)."

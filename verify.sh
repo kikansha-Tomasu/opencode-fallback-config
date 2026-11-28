@@ -8,11 +8,57 @@ OPENCODE_JSON="${CONFIG_DIR}/opencode.jsonc"
 
 [ -f "$FALLBACK" ] || { echo "MISSING: $FALLBACK" >&2; exit 1; }
 
-python - "$FALLBACK" <<'PY'
+# Both files are JSONC: comments and trailing commas are valid for the plugin.
+JSONC_HELPER=$(mktemp "${TMPDIR:-/tmp}/opencode-jsonc.XXXXXX")
+trap 'rm -f "$JSONC_HELPER"' EXIT
+cat > "$JSONC_HELPER" <<'PY'
 import json, re, sys
-text = open(sys.argv[1], encoding='utf-8-sig').read()
-text = re.sub(r'^\s*//.*$', '', text, flags=re.M)
-d = json.loads(text)
+
+def load_jsonc(path):
+    text = open(path, encoding='utf-8-sig').read()
+    out = []
+    i = 0
+    in_string = False
+    escaped = False
+    while i < len(text):
+        ch = text[i]
+        if in_string:
+            out.append(ch)
+            if escaped:
+                escaped = False
+            elif ch == '\\':
+                escaped = True
+            elif ch == '"':
+                in_string = False
+            i += 1
+            continue
+        if ch == '"':
+            in_string = True
+            out.append(ch)
+            i += 1
+            continue
+        if ch == '/' and i + 1 < len(text) and text[i + 1] == '/':
+            while i < len(text) and text[i] not in '\r\n':
+                i += 1
+            continue
+        if ch == '/' and i + 1 < len(text) and text[i + 1] == '*':
+            i += 2
+            while i + 1 < len(text) and not (text[i] == '*' and text[i + 1] == '/'):
+                i += 1
+            i += 2
+            continue
+        out.append(ch)
+        i += 1
+    return json.loads(re.sub(r',(\s*[}\]])', r'\1', ''.join(out)))
+PY
+
+python - "$JSONC_HELPER" "$FALLBACK" <<'PY'
+import sys, importlib.util
+from importlib.machinery import SourceFileLoader
+spec = importlib.util.spec_from_loader('jsonc_helper', SourceFileLoader('jsonc_helper', sys.argv[1]))
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+d = mod.load_jsonc(sys.argv[2])
 models = d.get('fallback_models') or []
 assert models, 'fallback_models is empty'
 assert len(models) == len(set(models)), 'fallback_models has duplicates'
@@ -27,11 +73,13 @@ for m in models:
 PY
 
 if [ -f "$OPENCODE_JSON" ]; then
-  python - "$OPENCODE_JSON" <<'PY'
-import json, re, sys
-text = open(sys.argv[1], encoding='utf-8-sig').read()
-text = re.sub(r'^\s*//.*$', '', text, flags=re.M)
-d = json.loads(text)
+  python - "$JSONC_HELPER" "$OPENCODE_JSON" <<'PY'
+import json, sys, importlib.util
+from importlib.machinery import SourceFileLoader
+spec = importlib.util.spec_from_loader('jsonc_helper', SourceFileLoader('jsonc_helper', sys.argv[1]))
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+d = mod.load_jsonc(sys.argv[2])
 plugins = d.get('plugins') or []
 assert plugins, 'no plugins configured'
 for p in plugins:

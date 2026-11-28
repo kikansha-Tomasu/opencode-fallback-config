@@ -29,6 +29,8 @@ OpenCode でレート制限・一時エラーが起きたときに、内蔵無�
 
 プラグイン（`opencode-runtime-fallback`）は `~/.config/opencode/opencode-fallback.jsonc` を読み込みます。
 
+設定ファイルは JSONC です。コメントと末尾カンマを書けます。`update-fallback.sh` と `verify.sh` も同じ構文を解釈し、`timeout_seconds` / `cooldown_seconds` / `notify_on_fallback` / `retry_on_errors` / variant pin を保持します。モデル在庫 API の応答が壊れていても既存の pin は消さず、警告を出してスキップします。
+
 ### 切り替わる条件
 
 - `retry_on_errors` に指定した HTTP ステータス: `401 / 402 / 429 / 500 / 502 / 503 / 504`
@@ -129,10 +131,12 @@ opencode run --model mock/fail "FALLBACK_OK"         # 実際に別モデルへ�
 - クリーンクローン: 別ディレクトリへ `git clone` し、`bash -n update-fallback.sh` / `bash -n verify.sh` / `bash verify.sh` が `CONFIG_OK models=12 max_attempts=12` / `OPTIONS_OK` / `AGENT_OK` / `VERIFY_OK` を返した。
 - 更新スクリプトの手動実行: `INCLUDE_LMSTUDIO=1 bash ~/.config/opencode/update-fallback.sh` → `Updated ... with 11 free models and 1 LMStudio models (variant pins: 1).` / `Reloaded OpenCode configuration.`（本番 automation の初回発火前に経路を確認）。
 - プラグイン v0.3.1 の回帰: `tsc --noEmit` 成功、`bun test v2-compaction.test.ts v2-notifications.test.ts` が **50 pass / 0 fail / 161 expect() calls**。
-- `verify.sh` は JSONC の重複・チェーン長・`retry_on_errors`・`plugin.options: {}` を検証する。モデル在庫の変化は `update-fallback.sh` が日次で追随する。
+- `verify.sh` は JSONC の重複・チェーン長・`retry_on_errors`・`plugin.options: {}` を検証する。コメント／末尾カンマを含む JSONC でも同じ結果になることを確認した。モデル在庫の変化は `update-fallback.sh` が日次で追随する。
+- 独立レビュー対応（2026-11-28）: 一時 HOME にコメント・末尾カンマ・カスタム値・variant pin を含む JSONC を置き、壊れた `/api/model` 応答をモックして更新スクリプトを実行。`retry=400,401,503` / `timeout=77` / `cooldown=88` / `notify=false` / `opencode/a#max` がすべて保持され、`RETRY` などの既定値で上書きされないことを確認した。一時ヘルパーの残存なし。
 
 ## 注意
 
 - `opencode-fallback.jsonc` に認証情報は含まれません。ローカルの service トークンは更新スクリプトが実行時に読み取るだけです。
 - Desktop 版のトースト通知は `notify_on_fallback` で制御します。運用環境によっては `false` にしてください。
 - プラグイン自体は第三者制作の `opencode-runtime-fallback` です。このリポジトリは設定と更新スクリプトのみを収録しています。
+- 2026-11-28 時点で GitHub API の `visibility` は `public`（作成時は private）でした。公開リポジトリなので認証情報・トークン・個人情報は一切含めていません（スキャン結果 `NO_SECRETS`）。非公開に戻す場合はリポジトリ設定の変更が必要です。
