@@ -106,6 +106,15 @@ try {
   Tap 0x0D
   Log 'PASTE_SUBMIT_SENT'
   Start-Sleep -Seconds 4
+  $dbVerifier = Join-Path $PSScriptRoot 'ime-db-verify.py'
+  if (Test-Path -LiteralPath $dbVerifier -PathType Leaf) {
+    & python $dbVerifier $Suffix
+    $dbRc = $LASTEXITCODE
+    Log ('DB_VERIFY_RC=' + $dbRc)
+    if ($dbRc -ne 0) { Log 'DB_MISMATCH'; exit 7 }
+  } else {
+    Log 'DB_VERIFIER_NOT_FOUND'
+  }
 } finally {
   if ($script:hwnd -ne [IntPtr]::Zero) {
     try {

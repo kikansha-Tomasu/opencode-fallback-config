@@ -144,4 +144,19 @@ else
   exit 1
 fi
 
+IME_PS1="${CONFIG_DIR}/ime-paste-verify.ps1"
+IME_DB_VERIFIER="${CONFIG_DIR}/ime-db-verify.py"
+if [ ! -f "$IME_PS1" ] || [ ! -f "$IME_DB_VERIFIER" ]; then
+  echo 'IME_HARNESS_MISSING run the IME harness setup' >&2
+  exit 1
+fi
+grep -q 'ime-db-verify.py' "$IME_PS1" || { echo 'IME_DB_CALL_MISSING' >&2; exit 1; }
+grep -q 'DB_MISMATCH' "$IME_PS1" || { echo 'IME_DB_FAIL_CLOSED_MISSING' >&2; exit 1; }
+grep -q "type = 'user'" "$IME_DB_VERIFIER" || { echo 'IME_DB_USER_FILTER_MISSING' >&2; exit 1; }
+python - "$IME_DB_VERIFIER" >/dev/null 2>&1 <<'PY' || { echo 'IME_DB_PY_COMPILE_FAILED' >&2; exit 1; }
+import sys
+compile(open(sys.argv[1], encoding='utf-8').read(), sys.argv[1], 'exec')
+PY
+echo 'IME_HARNESS_OK db verifier wired + fail-closed + user filter'
+
 echo 'VERIFY_OK'
