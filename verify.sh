@@ -67,7 +67,80 @@ codes = d.get('retry_on_errors')
 assert isinstance(codes, list) and codes and all(isinstance(x, int) and 100 <= x <= 599 for x in codes), 'retry_on_errors must be a non-empty list of HTTP status codes'
 for key in ('timeout_seconds', 'cooldown_seconds'):
     assert isinstance(d.get(key), int) and d[key] > 0, key + ' must be positive'
+
+# Every loaded provider must be represented, not just opencode.
+providers = {m.split('/')[0] for m in models}
+loaded = set()
+try:
+    import json, os, base64, subprocess, urllib.request
+    svc = os.path.expanduser('~/.config/opencode/service.json')
+    if os.path.isfile(svc):
+        pw = json.load(open(svc, encoding='utf-8')).get('password', '')
+        ps = ("$p = Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match "
+              "'opencode.*serve --service' } | Select-Object -First 1; if ($p) { "
+              "Get-NetTCPConnection -State Listen -OwningProcess $p.ProcessId | "
+              "Select-Object -First 1 -ExpandProperty LocalPort }")
+        r = subprocess.run(['powershell.exe', '-NoProfile', '-Command', ps],
+                           capture_output=True, text=True, timeout=30)
+        port = (r.stdout.strip().splitlines() or [''])[0].strip()
+        if pw and port:
+            auth = base64.b64encode(('opencode:' + pw).encode()).decode()
+            req = urllib.request.Request('http://127.0.0.1:%s/api/model' % port,
+                                         headers={'Authorization': 'Basic ' + auth})
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                data = json.loads(resp.read().decode('utf-8'))
+            for m in data.get('data', []):
+                if isinstance(m, dict) and m.get('providerID'):
+                    loaded.add(m['providerID'])
+except Exception:
+    loaded = set()
+
+if loaded:
+    missing = loaded - providers - {'lmstudio'}
+    assert not missing, 'providers missing from chain: %s' % ', '.join(sorted(missing))
+    print('PROVIDERS_OK chain=%s loaded=%s' % (','.join(sorted(providers)), ','.join(sorted(loaded))))
+
+# Each model may appear once per reasoning tier. Tiers inside one model must
+# descend (max -> xhigh -> thinking -> high -> ... -> minimal), and no
+# (model, tier) pair may be duplicated.
+TIER_ORDER = {'none': 0, 'minimal': 1, 'low': 2, 'medium': 3, 'high': 4,
+              'thinking': 5, 'xhigh': 6, 'max': 7}
+pairs = [(m.split('#', 1)[0], m.split('#', 1)[1]) for m in models if '#' in m]
+assert len(pairs) == len(set(pairs)), 'a (model, tier) pair is duplicated'
+by_model = {}
+for base, tier in pairs:
+    by_model.setdefault(base, []).append(TIER_ORDER[tier])
+for base, ranks in by_model.items():
+    assert ranks == sorted(ranks, reverse=True), 'tiers do not descend for %s' % base
+tiers = [t for _, t in pairs]
+assert 'max' in tiers, 'no max tier entry found'
+unknown = [t for t in tiers if t not in TIER_ORDER]
+assert not unknown, 'unknown variant tiers: %s' % ','.join(sorted(set(unknown)))
+print('TIERS_OK models=%d tiered=%d bare=%d max=%d' % (
+    len(by_model), len(tiers), len(models) - len(tiers), tiers.count('max')))
+
+# Free models must come before paid ones. Variants keep the base model's cost.
+def base_ref(m):
+    return m.split('#', 1)[0]
+
+def cost_rank(m):
+    b = base_ref(m)
+    return 0 if (b.endswith(':free') or b.startswith('opencode/')) else 1
+costs = [cost_rank(m) for m in models if not m.startswith('lmstudio/')]
+assert costs == sorted(costs), 'free models must precede paid models'
+print('COST_ORDER_OK free=%d paid=%d' % (
+    costs.count(0), costs.count(1)))
+
+# LMStudio must be last, if present.
+lm_idx = [i for i, m in enumerate(models) if m.startswith('lmstudio/')]
+if lm_idx:
+    assert lm_idx == list(range(lm_idx[0], len(models))), 'lmstudio entries must be last'
+    print('LMSTUDIO_LAST_OK entries=%d' % len(lm_idx))
+
 print('CONFIG_OK models=%d max_attempts=%d retry=%s' % (len(models), d['max_fallback_attempts'], ','.join(str(x) for x in codes)))
+patterns = d.get('retryable_error_patterns') or []
+assert isinstance(patterns, list) and patterns and all(isinstance(x, str) and x for x in patterns), 'retryable_error_patterns must be a non-empty list of strings'
+print('RETRY_PATTERNS_OK count=%d' % len(patterns))
 for m in models:
     print('  ' + m)
 PY
@@ -86,6 +159,11 @@ for p in plugins:
     if 'fallback' in json.dumps(p):
         assert p.get('options') == {}, 'plugin.options must be {}'
 print('OPTIONS_OK plugin.options is empty')
+qwen = ((d.get('providers') or {}).get('lmstudio') or {}).get('models') or {}
+model = qwen.get('qwen/qwen3.5-9b') or {}
+limit = model.get('limit') or {}
+assert limit.get('context') == 8192, 'lmstudio/qwen/qwen3.5-9b limit.context must be 8192'
+print('LMSTUDIO_LIMIT_OK qwen/qwen3.5-9b context=8192')
 PY
 fi
 
@@ -133,14 +211,16 @@ PATCH_FOUND=0
 for dist in "${PLUGIN_DISTS[@]}"; do
   if grep -R -q 'function isSessionNotFound(' "$dist"/*.js 2>/dev/null \
     && grep -R -q 'isSessionNotFound(outcome.error)' "$dist"/*.js 2>/dev/null \
+    && grep -R -q 'isContextSizeError(outcome.error)' "$dist"/*.js 2>/dev/null \
     && grep -R -q 'cancelRun(deletedRun, "soft")' "$dist"/*.js 2>/dev/null \
+    && grep -R -q '__V2_COMPACTION_CONTEXT_SOFT__' "$dist"/*.js 2>/dev/null \
     && grep -R -q '__V2_COMPACTION_EXHAUST_SOFT__' "$dist"/*.js 2>/dev/null \
     && grep -R -q '__V2_COMPACTION_NOTIFY_DEDUPE__' "$dist"/*.js 2>/dev/null; then
     PATCH_FOUND=1
   fi
 done
 if [ "$PATCH_FOUND" = "1" ]; then
-  echo 'PATCH_OK stale-session guard + soft exhaust + toast dedupe present'
+  echo 'PATCH_OK stale-session guard + context overflow soft-land + soft exhaust + toast dedupe present'
 else
   echo 'PATCH_MISSING run apply-plugin-patch.sh' >&2
   exit 1

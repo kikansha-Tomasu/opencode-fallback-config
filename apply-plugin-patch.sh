@@ -2,6 +2,9 @@
 # Reapply the opencode-runtime-fallback 0.3.1 fix that prevents a stale
 # deleted-session race from producing the built-in "Session failed" toast.
 #
+# Also keeps compaction fallbacks quiet for retryable/quota exhaustion and for
+# LM Studio's exceed_context_size_error at the user's 8192 context setting.
+#
 # The plugin package is third-party and lives in node_modules, so an npm
 # reinstall/upgrade can overwrite the fix. This script is idempotent: it only
 # patches files that still contain the original (or v1 patched) code, keeps a
@@ -62,6 +65,29 @@ V2_HELPER = r"""function isSessionNotFound(error, depth = 0) {
   return false;
 }
 """
+NEW_CONTEXT_MARKER = "/*__V2_COMPACTION_CONTEXT_SOFT__*/"
+CONTEXT_HELPER = r"""function isContextSizeError(error, depth = 0) {
+  if (error === void 0 || error === null || depth > 4)
+    return false;
+  if (typeof error === "string")
+    return /exceed_context_size|context_length_exceeded|context_window_exceeded|exceeds the available context size|context (?:size|length|window).*(?:exceed|too long|too large)/i.test(error);
+  if (typeof error !== "object")
+    return false;
+  const record = error;
+  for (const field of [record.type, record.name, record.code]) {
+    if (typeof field === "string" && /exceed_context_size|context_length_exceeded|context_window_exceeded|context_size_exceeded/i.test(field))
+      return true;
+  }
+  const message = getErrorMessage(error);
+  if (/exceed_context_size|exceeds the available context size|context (?:size|length|window).*(?:exceed|too long|too large)|context (?:size|length|window) limit/i.test(message))
+    return true;
+  for (const nested of [record.cause, record.error, record.data?.error]) {
+    if (nested !== void 0 && nested !== error && isContextSizeError(nested, depth + 1))
+      return true;
+  }
+  return false;
+}
+""" + NEW_CONTEXT_MARKER + "\n"
 OLD_GUARD = """        first ??= outcome.error;
         if (!outcome.forceFallback && !isRetryableError(outcome.error, config.retry_on_errors, config.retryable_error_patterns))
           throw exhausted(first);
@@ -77,6 +103,20 @@ V2_GUARD = """        if (isSessionNotFound(outcome.error))
         first ??= outcome.error;
         if (!outcome.forceFallback && !isRetryableError(outcome.error, config.retry_on_errors, config.retryable_error_patterns))
           throw exhausted(first);
+"""
+V3_GUARD = """        if (isSessionNotFound(outcome.error))
+          return;
+        first ??= outcome.error;
+        contextOverflowSeen = contextOverflowSeen || isContextSizeError(outcome.error);
+        if (!outcome.forceFallback && !contextOverflowSeen && !isRetryableError(outcome.error, config.retry_on_errors, config.retryable_error_patterns))
+          throw exhausted(first);
+"""
+OLD_FIRST = """    let first;
+    let previous;
+"""
+V3_FIRST = """    let first;
+    let contextOverflowSeen = false;
+    let previous;
 """
 NEW_NOTIFY_MARKER = "/*__V2_COMPACTION_NOTIFY_DEDUPE__*/"
 OLD_NOTIFY = """  let disposed = false;
@@ -102,8 +142,8 @@ NEW_NOTIFY = """  let disposed = false;
 OLD_EXHAUST = """        if (!next.success)
           throw exhausted(first);
 """
-NEW_EXHAUST_MARKER = "/*__V2_COMPACTION_EXHAUST_SOFT__*/"
-NEW_EXHAUST = """        if (!next.success) {
+EXHAUST_MARKER = "/*__V2_COMPACTION_EXHAUST_SOFT__*/"
+V2_EXHAUST = """        if (!next.success) {
           if (outcome.forceFallback)
             throw exhausted(first);
           // Retryable/quota exhaustion: let the host resume native compaction
@@ -111,7 +151,16 @@ NEW_EXHAUST = """        if (!next.success) {
           %s
           return;
         }
-""" % NEW_EXHAUST_MARKER
+""" % EXHAUST_MARKER
+V3_EXHAUST = """        if (!next.success) {
+          if (outcome.forceFallback && !contextOverflowSeen)
+            throw exhausted(first);
+          // Retryable/quota/context-size exhaustion: let the host resume native
+          // compaction instead of emitting OpenCode's "Session failed" toast.
+          %s
+          return;
+        }
+""" % EXHAUST_MARKER
 OLD_DELETE = """    if (event.type === "session.deleted") {
       failures.delete(sessionID);
       cancel(sessionID);
@@ -151,14 +200,22 @@ for file in files:
             skipped += 1
             continue
 
-    if V2_GUARD not in updated:
-        if V1_GUARD in updated:
-            updated = updated.replace(V1_GUARD, V2_GUARD, 1)
+    if NEW_CONTEXT_MARKER not in updated:
+        updated = updated.replace(V2_HELPER, V2_HELPER + CONTEXT_HELPER, 1)
+
+    if V3_GUARD not in updated:
+        if V2_GUARD in updated:
+            updated = updated.replace(V2_GUARD, V3_GUARD, 1)
+        elif V1_GUARD in updated:
+            updated = updated.replace(V1_GUARD, V3_GUARD, 1)
         elif OLD_GUARD in updated:
-            updated = updated.replace(OLD_GUARD, V2_GUARD, 1)
+            updated = updated.replace(OLD_GUARD, V3_GUARD, 1)
         else:
             skipped += 1
             continue
+
+    if V3_FIRST not in updated and OLD_FIRST in updated:
+        updated = updated.replace(OLD_FIRST, V3_FIRST, 1)
 
     if V2_DELETE not in updated:
         if OLD_DELETE in updated:
@@ -169,8 +226,10 @@ for file in files:
 
     # An exhausted compaction chain must resume native compaction instead of
     # rejecting the parent (which becomes OpenCode's "Session failed" toast).
-    if V2_GUARD in updated and OLD_EXHAUST in updated:
-        updated = updated.replace(OLD_EXHAUST, NEW_EXHAUST, 1)
+    if OLD_EXHAUST in updated:
+        updated = updated.replace(OLD_EXHAUST, V3_EXHAUST, 1)
+    elif V2_EXHAUST in updated:
+        updated = updated.replace(V2_EXHAUST, V3_EXHAUST, 1)
 
     # Collapse repeated compaction fallback toasts to one per session per 30s.
     if NEW_NOTIFY_MARKER not in updated and OLD_NOTIFY in updated:
