@@ -102,10 +102,11 @@ d = json.load(open(sys.argv[1], encoding='utf-8-sig'))
 kb = d.get('keybinds') or {}
 def has(action, key):
     return key in [x.strip() for x in str(kb.get(action, '')).split(',')]
-assert has('prompt.editor', 'f4'), 'prompt.editor must include f4 for reliable Japanese input'
-assert has('prompt.paste', 'alt+p'), 'prompt.paste must include alt+p for reliable Japanese input'
+assert has('prompt.editor', 'f4'), 'prompt.editor must include f4'
+assert has('prompt.paste', 'ctrl+v'), 'prompt.paste must include ctrl+v (verified Japanese paste path)'
+assert not has('prompt.paste', 'alt+p'), 'alt+p must not be bound to paste: it inserts a literal p in mintty TUI'
 assert has('agent.list', 'alt+o'), 'agent.list must include alt+o'
-print('KEYBINDS_OK f4 editor + alt+p paste + alt+o agent list')
+print('KEYBINDS_OK ctrl+v paste + f4 editor + alt+o agent list (alt+p removed)')
 PY
 fi
 

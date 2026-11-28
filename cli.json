@@ -17,6 +17,6 @@
     "session.compact": "<leader>c,alt+c",
     "session.sidebar.toggle": "<leader>b,alt+v",
     "prompt.editor": "<leader>e,f4",
-    "prompt.paste": "ctrl+v,alt+p"
+    "prompt.paste": "ctrl+v"
   }
 }

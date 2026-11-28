@@ -13,7 +13,7 @@ OpenCode でレート制限・一時エラーが起きたときに、内蔵無�
 | `apply-plugin-patch.sh` | サードパーティ製プラグ bundle の stale-session 競合修正を再適用する（冪等）。 |
 | `v2-compaction-session-not-found.patch` | 上記修正のソース／回帰テストの参照差分（上流 `youngbinkim0/opencode-fallback` 0.3.1 用）。適用には `apply-plugin-patch.sh` を使う。 |
 | `automation.json` | 毎日 0:00（Asia/Tokyo）に更新スクリプトを実行する予約定義。 |
-| `cli.json` | CLI のライトテーマと、日本語入力に強い Alt/F4 キーバインド。 |
+| `cli.json` | CLI のライトテーマと、日本語入力に使う Ctrl+V / F4 / Alt 系キーバインド。 |
 
 ## 仕組み
 
@@ -154,13 +154,13 @@ CLI / Desktop の `Session failed` は OpenCode 本体の `session.execution.fai
 
 Windows の Git Bash（mintty）では、3.8.1 に日本語変換確定後にキー入力が壊れる既知の不具合（mintty issue #1345）があります。3.8.2 以降で修正されています。Explorer の右クリックから Git Bash を開く場合は、ユーザー-local の Git for Windows（3.8.3）を指すように `HKCU\Software\Classes\Directory\shell\git_shell` と `Directory\Background\shell\git_shell` を設定してください。登録済みなら実効 `HKCR` も同じになります。
 
-古いウィンドウは起動時の exe イメージを保持するため、3.8.3 に差し替えた後も既存ウィンドウは再起動が必要です。OpenCode の TUI 内では、端末／ConPTY と IME コンポジションの確定が競合することがあるため、確実な入力手段として次のキーバインドを推奨します（`cli.json` を同梱）。
+古いウィンドウは起動時の exe イメージを保持するため、3.8.3 に差し替えた後も既存ウィンドウは再起動が必要です。OpenCode の TUI 内では、端末／ConPTY と IME コンポジションの確定が競合することがあるため、日本語は次の手順を推奨します（`cli.json` を同梱）。
 
-- `F4`: 外部エディタで日本語を入力・変換し、保存して閉じるとプロンプトへ反映されます。
-- `Alt+P`: クリップボードのテキストを貼り付けます（`Ctrl+V` も維持）。日本語 IME と衝突しにくい Alt 系の割り当てです。
-- `Ctrl+L` / `Ctrl+Y` は IME と衝突するため割り当てません。
+- **推奨（検証済み）**: 他アプリで日本語を変換・コピーし、OpenCode のプロンプトで `Ctrl+V` を押します。右クリック Git Bash → mintty 3.8.3 → OpenCode の経路で、日本語メッセージが DB に完全一致して保存され、セッションが成功したことを確認しています。
+- `F4` / `<leader>e`: 外部エディタで日本語を入力する経路です。Windows Terminal では Notepad 起動を確認済みですが、右クリック Git Bash 経由では未検証です。
+- `Alt+P` は mintty の TUI で貼り付けとして発火せず、リテラル `p` が挿入されたため、`prompt.paste` から削除しました。`Ctrl+L` / `Ctrl+Y` も IME と衝突するため割り当てません。
 
-`verify.sh` は `KEYBINDS_OK` で `f4` / `alt+p` / `alt+o` の存在を確認します。
+`verify.sh` は `KEYBINDS_OK` で `ctrl+v` / `f4` / `alt+o` を確認し、`alt+p` が残っていないことも検証します。
 
 ## 注意
 
