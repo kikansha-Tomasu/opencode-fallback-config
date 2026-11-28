@@ -7,7 +7,7 @@
   },
   "action": {
     "type": "shell",
-    "command": "INCLUDE_LMSTUDIO=1 bash ~/.config/opencode/update-fallback.sh"
+    "command": "$env:INCLUDE_LMSTUDIO='1'; & 'C:\\Program Files\\Git\\bin\\bash.exe' -lc 'bash ~/.config/opencode/update-fallback.sh'"
   },
   "status": "active"
 }
