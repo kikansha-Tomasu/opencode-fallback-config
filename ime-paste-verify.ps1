@@ -96,6 +96,7 @@ try {
   Start-Sleep -Seconds 14
   Log 'OPENCODE_LAUNCH_SENT'
 
+  $env:IME_VERIFY_MIN_TIME_MS = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds().ToString()
   EnsureTarget
   Set-Clipboard -Value $token
   $clipCp = CodePoints (Get-Clipboard -Raw)

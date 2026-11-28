@@ -14,6 +14,11 @@
     "lmstudio/qwen/qwen3.5-9b"
   ],
   "retry_on_errors": [401, 402, 429, 500, 502, 503, 504],
+  "retryable_error_patterns": [
+    "free usage limit reached",
+    "usage limit reached",
+    "model is unavailable"
+  ],
   "max_fallback_attempts": 12,
   "timeout_seconds": 30,
   "cooldown_seconds": 60,

@@ -78,6 +78,40 @@ V2_GUARD = """        if (isSessionNotFound(outcome.error))
         if (!outcome.forceFallback && !isRetryableError(outcome.error, config.retry_on_errors, config.retryable_error_patterns))
           throw exhausted(first);
 """
+NEW_NOTIFY_MARKER = "/*__V2_COMPACTION_NOTIFY_DEDUPE__*/"
+OLD_NOTIFY = """  let disposed = false;
+  const notify = async (input) => {
+    if (disposed)
+      return;
+    try {
+"""
+NEW_NOTIFY = """  let disposed = false;
+  const lastCompactionNotification = %snew Map();
+  const notify = async (input) => {
+    if (disposed)
+      return;
+    if (input.kind === "compaction") {
+      const last = lastCompactionNotification.get(input.sessionID) ?? 0;
+      const now = Date.now();
+      if (now - last < 30000)
+        return;
+      lastCompactionNotification.set(input.sessionID, now);
+    }
+    try {
+""" % NEW_NOTIFY_MARKER
+OLD_EXHAUST = """        if (!next.success)
+          throw exhausted(first);
+"""
+NEW_EXHAUST_MARKER = "/*__V2_COMPACTION_EXHAUST_SOFT__*/"
+NEW_EXHAUST = """        if (!next.success) {
+          if (outcome.forceFallback)
+            throw exhausted(first);
+          // Retryable/quota exhaustion: let the host resume native compaction
+          // instead of emitting OpenCode's "Session failed" toast.
+          %s
+          return;
+        }
+""" % NEW_EXHAUST_MARKER
 OLD_DELETE = """    if (event.type === "session.deleted") {
       failures.delete(sessionID);
       cancel(sessionID);
@@ -107,10 +141,6 @@ for file in files:
         skipped += 1
         continue
 
-    if V2_HELPER in source and V2_GUARD in source and V2_DELETE in source:
-        already += 1
-        continue
-
     updated = source
     if V2_HELPER not in updated:
         if V1_HELPER in updated:
@@ -136,6 +166,15 @@ for file in files:
         else:
             skipped += 1
             continue
+
+    # An exhausted compaction chain must resume native compaction instead of
+    # rejecting the parent (which becomes OpenCode's "Session failed" toast).
+    if V2_GUARD in updated and OLD_EXHAUST in updated:
+        updated = updated.replace(OLD_EXHAUST, NEW_EXHAUST, 1)
+
+    # Collapse repeated compaction fallback toasts to one per session per 30s.
+    if NEW_NOTIFY_MARKER not in updated and OLD_NOTIFY in updated:
+        updated = updated.replace(OLD_NOTIFY, NEW_NOTIFY, 1)
 
     if updated == source:
         already += 1

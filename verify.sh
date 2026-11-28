@@ -133,12 +133,14 @@ PATCH_FOUND=0
 for dist in "${PLUGIN_DISTS[@]}"; do
   if grep -R -q 'function isSessionNotFound(' "$dist"/*.js 2>/dev/null \
     && grep -R -q 'isSessionNotFound(outcome.error)' "$dist"/*.js 2>/dev/null \
-    && grep -R -q 'cancelRun(deletedRun, "soft")' "$dist"/*.js 2>/dev/null; then
+    && grep -R -q 'cancelRun(deletedRun, "soft")' "$dist"/*.js 2>/dev/null \
+    && grep -R -q '__V2_COMPACTION_EXHAUST_SOFT__' "$dist"/*.js 2>/dev/null \
+    && grep -R -q '__V2_COMPACTION_NOTIFY_DEDUPE__' "$dist"/*.js 2>/dev/null; then
     PATCH_FOUND=1
   fi
 done
 if [ "$PATCH_FOUND" = "1" ]; then
-  echo 'PATCH_OK stale-session guard present (all attempts + soft delete)'
+  echo 'PATCH_OK stale-session guard + soft exhaust + toast dedupe present'
 else
   echo 'PATCH_MISSING run apply-plugin-patch.sh' >&2
   exit 1
