@@ -384,6 +384,16 @@ if [ -f "$PATCH_SCRIPT" ]; then
   fi
 fi
 
+# Native "Session failed" toast is emitted by the CLI executable. Re-point the
+# npm shims at a patched copy after npm upgrades. Failure must not abort the
+# fallback config update.
+CLI_TOAST_SCRIPT="${HOME}/.config/opencode/apply-cli-toast-patch.sh"
+if [ -f "$CLI_TOAST_SCRIPT" ]; then
+  if ! bash "$CLI_TOAST_SCRIPT"; then
+    echo "Warning: CLI toast patch helper failed; fallback config is still updated." >&2
+  fi
+fi
+
 if command -v opencode >/dev/null 2>&1; then
   if opencode reload >/dev/null 2>&1; then
     echo "Reloaded OpenCode configuration."

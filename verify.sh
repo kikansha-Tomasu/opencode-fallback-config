@@ -146,6 +146,17 @@ else
   exit 1
 fi
 
+CLI_PATCH_HELPER="${CONFIG_DIR}/apply-cli-toast-patch.sh"
+if [ ! -f "$CLI_PATCH_HELPER" ]; then
+  echo 'CLI_TOAST_HELPER_MISSING run apply-cli-toast-patch.sh setup' >&2
+  exit 1
+fi
+if ! bash "$CLI_PATCH_HELPER" check >/dev/null 2>&1; then
+  echo 'CLI_TOAST_PATCH_MISSING run apply-cli-toast-patch.sh' >&2
+  exit 1
+fi
+echo 'CLI_TOAST_OK native quota toast suppressed'
+
 IME_PS1="${CONFIG_DIR}/ime-paste-verify.ps1"
 IME_DB_VERIFIER="${CONFIG_DIR}/ime-db-verify.py"
 if [ ! -f "$IME_PS1" ] || [ ! -f "$IME_DB_VERIFIER" ]; then

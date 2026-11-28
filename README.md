@@ -11,6 +11,7 @@ OpenCode でレート制限・一時エラーが起きたときに、内蔵無�
 | `update-fallback.sh` | モデルの在庫（live inventory）から最上位 variant を再計算して設定を更新する。 |
 | `verify.sh` | 設定の健全性とプラグイン修正の適用状況を確認する。 |
 | `apply-plugin-patch.sh` | サードパーティ製プラグ bundle の stale-session 競合修正を再適用する（冪等）。 |
+| `apply-cli-toast-patch.sh` | CLI 実行ファイルのコピーにレート制限・一時エラーのトースト抑制を適用し、npm shim を差し替える（冪等）。元の exe は変更しない。 |
 | `v2-compaction-session-not-found.patch` | 上記修正のソース／回帰テストの参照差分（上流 `youngbinkim0/opencode-fallback` 0.3.1 用）。適用には `apply-plugin-patch.sh` を使う。 |
 | `automation.json` | 毎日 0:00（Asia/Tokyo）に更新スクリプトを実行する予約定義。 |
 | `cli.json` | CLI のライトテーマ、Ctrl+V の日本語貼り付け、F4 外部エディタ、Alt 系コマンドキーバインド。 |
@@ -127,8 +128,8 @@ OpenCode の automation は CLI コマンドではなくエージェントのツ
 ## 検証
 
 ```bash
-bash -n ~/.config/opencode/update-fallback.sh ~/.config/opencode/verify.sh ~/.config/opencode/apply-plugin-patch.sh
-bash ~/.config/opencode/verify.sh                    # CONFIG_OK / PATCH_OK / VERIFY_OK は必須。OPTIONS_OK は opencode.jsonc、AGENT_OK は opencode コマンド、KEYBINDS_OK は cli.json がある場合に表示
+bash -n ~/.config/opencode/update-fallback.sh ~/.config/opencode/verify.sh ~/.config/opencode/apply-plugin-patch.sh ~/.config/opencode/apply-cli-toast-patch.sh
+bash ~/.config/opencode/verify.sh                    # CONFIG_OK / PATCH_OK / CLI_TOAST_OK / VERIFY_OK は必須。OPTIONS_OK は opencode.jsonc、AGENT_OK は opencode コマンド、KEYBINDS_OK は cli.json がある場合に表示
 opencode debug config                                # options: {} と default_agent を確認
 opencode run --agent general --model opencode/big-pickle "SMOKE_OK"  # 通常経路の煙テスト
 ```
@@ -147,6 +148,8 @@ opencode run --agent general --model opencode/big-pickle "SMOKE_OK"  # 通常経
 ### `Session failed` トーストについて
 
 CLI / Desktop の `Session failed` は OpenCode 本体の `session.execution.failed` トーストです。ログ上の `Compaction fallback failed:  (cause: Session.NotFoundError)` と `GET /api/session/<id> http.status=404` から、削除済みセッションへの compaction fallback 競合が親セッション失敗として伝播していた例を確認しました。このリポジトリの修正は、その競合をプラグイン側で soft cancel にして本体トーストを出さないようにするものです。型名 `Session.NotFoundError` とそのラッパーだけを対象にし、単に「session not found」という文字列を含むプロバイダエラーは通常どおり失敗させます。
+
+2026-11-28 の追加確認では、`AI.Error: Upstream request failed: Model is unavailable.` や `Free usage limit reached...` の一部は error type が `QuotaExceeded` / `InvalidRequest` でした。本体の `session.execution.failed` ハンドラは type が `provider.free-limit` / `provider.go-limit` のときだけトーストを抑止するため、これらが `Session failed` として表示されていました。`apply-cli-toast-patch.sh` は実行ファイルのコピーでその条件をメッセージの `limit` / `unavailable` / `quota` に置き換え、npm の `opencode` shim をコピーへ向けます。元の `opencode.exe` は稼働中プロセスにロックされていても変更しません。
 
 別原因（作業ディレクトリ削除による繰り返しツールエラー、レート制限そのもの）は対象外です。また、native compaction が同じ 404 を再現した場合は本体側の失敗が残る可能性があるため、live 再現は回帰テストとログ monitoring で代替しています。
 
