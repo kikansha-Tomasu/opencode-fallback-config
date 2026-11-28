@@ -128,7 +128,7 @@ OpenCode の automation は CLI コマンドではなくエージェントのツ
 
 ```bash
 bash -n ~/.config/opencode/update-fallback.sh ~/.config/opencode/verify.sh ~/.config/opencode/apply-plugin-patch.sh
-bash ~/.config/opencode/verify.sh                    # CONFIG_OK / OPTIONS_OK / AGENT_OK / PATCH_OK / VERIFY_OK（cli.json があれば KEYBINDS_OK）
+bash ~/.config/opencode/verify.sh                    # CONFIG_OK / PATCH_OK / VERIFY_OK は必須。OPTIONS_OK は opencode.jsonc、AGENT_OK は opencode コマンド、KEYBINDS_OK は cli.json がある場合に表示
 opencode debug config                                # options: {} と default_agent を確認
 opencode run --agent general --model opencode/big-pickle "SMOKE_OK"  # 通常経路の煙テスト
 ```
@@ -156,11 +156,11 @@ Windows の Git Bash（mintty）では、3.8.1 に日本語変換確定後にキ
 
 古いウィンドウは起動時の exe イメージを保持するため、3.8.3 に差し替えた後も既存ウィンドウは再起動が必要です。OpenCode の TUI 内では、端末／ConPTY と IME コンポジションの確定が競合することがあるため、日本語は次の手順を推奨します（`cli.json` を同梱）。
 
-- **推奨（検証済み）**: 他アプリで日本語を変換・コピーし、OpenCode のプロンプトで `Ctrl+V` を押します。右クリックと同じ `git-bash.exe --cd=<dir>` から起動した mintty 3.8.3 / OpenCode の経路で、日本語メッセージが DB に完全一致して保存され、セッションが成功したことを確認しています（Explorer の右クリック操作自体は別途確認）。
+- **推奨（検証済み）**: 他アプリで日本語を変換・コピーし、OpenCode のプロンプトで `Ctrl+V` を押します。右クリックと同じ `git-bash.exe --cd=<dir>` から起動した mintty 3.8.3 / OpenCode の経路で、日本語メッセージが DB に完全一致して保存され、セッションが成功したことを確認しています（Explorer の右クリック操作自体は別途確認していない）。
 - `F4` / `<leader>e`: 外部エディタで日本語を入力する経路です。Windows Terminal では Notepad の起動のみ確認済みで、日本語がプロンプトへ往復することと、右クリック Git Bash 経由での動作は未検証です。`verify.sh` が検証するのは `f4` だけです。
 - `Alt+P` は mintty の TUI で貼り付けとして発火せず、リテラル `p` が挿入されたため、全キーバインドから削除しました。削除は全端末に適用され、他の環境で効いていた冗長な貼り付け手段は失われます。`Ctrl+L` / `Ctrl+Y` も IME と衝突するため割り当てません。
 
-`verify.sh` は `KEYBINDS_OK` で `ctrl+v` / `f4` / `alt+o` を確認し、`alt+p` がどのアクションにも割り当てられていないことも検証します（`cli.json` を配置した環境のみ）。
+`verify.sh` は `KEYBINDS_OK` で `ctrl+v` / `f4` / `alt+o` を確認し、`alt+p` がどのアクションにも割り当てられていないことも検証します（文字列・配列・オブジェクト形式と大文字小文字を正規化して検査。`cli.json` を配置した環境のみ）。
 
 ## 注意
 

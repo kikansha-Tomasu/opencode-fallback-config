@@ -101,12 +101,19 @@ import json, sys
 d = json.load(open(sys.argv[1], encoding='utf-8-sig'))
 kb = d.get('keybinds') or {}
 assert isinstance(kb, dict), 'keybinds must be an object'
+def key_tokens(value):
+    if isinstance(value, str):
+        return [x.strip().lower() for x in value.split(',')]
+    if isinstance(value, (list, tuple)):
+        return [t for item in value for t in key_tokens(item)]
+    if isinstance(value, dict):
+        return [t for k, v in value.items() for t in key_tokens(k) + key_tokens(v)]
+    return []
 def has(action, key):
-    return key in [x.strip() for x in str(kb.get(action, '')).split(',')]
+    return key.lower() in key_tokens(kb.get(action, ''))
 assert has('prompt.editor', 'f4'), 'prompt.editor must include f4'
 assert has('prompt.paste', 'ctrl+v'), 'prompt.paste must include ctrl+v (verified Japanese paste path)'
-for action, value in kb.items():
-    assert 'alt+p' not in [x.strip() for x in str(value).split(',')], 'alt+p must not be bound anywhere: it inserts a literal p in mintty TUI'
+assert 'alt+p' not in key_tokens(kb), 'alt+p must not be bound anywhere: it inserts a literal p in mintty TUI'
 assert has('agent.list', 'alt+o'), 'agent.list must include alt+o'
 print('KEYBINDS_OK ctrl+v paste + f4 editor + alt+o agent list (alt+p removed globally)')
 PY
