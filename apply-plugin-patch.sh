@@ -235,6 +235,12 @@ for file in files:
     if NEW_NOTIFY_MARKER not in updated and OLD_NOTIFY in updated:
         updated = updated.replace(OLD_NOTIFY, NEW_NOTIFY, 1)
 
+    # The fallback continuation prompt must be sent in Japanese.
+    OLD_CONTINUATION = "Continue the existing task from where it stopped. Follow the original instructions and constraints, use completed tool results, and do not repeat completed work."
+    NEW_CONTINUATION = "中断したところから既存のタスクを続けてください。元の指示と制約に従い、完了済みのツール結果を活用し、完了済みの作業を繰り返さないでください。"
+    if OLD_CONTINUATION in updated:
+        updated = updated.replace(OLD_CONTINUATION, NEW_CONTINUATION)
+
     if updated == source:
         already += 1
         continue
